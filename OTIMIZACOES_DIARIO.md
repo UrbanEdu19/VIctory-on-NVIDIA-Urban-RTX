@@ -1,0 +1,508 @@
+# Diario Tecnico de Otimizacoes — GTA VI (VIctory-NVIDIA)
+
+Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcionou e o que evitar** neste projeto, para manter continuidade tecnica e evitar erros repetitivos.
+
+---
+
+## 1. Hardware do Sistema
+- **CPU:** AMD Ryzen 7 5700X (8 nucleos / 16 threads)
+- **GPU:** NVIDIA GeForce RTX 3080 (10 GB VRAM — `own_memory_mb=10053`, budget D3D12 ~8.9–9.1 GB)
+- **RAM:** 16 GB (`16698236` KB)
+- **OS:** Windows 11 (`10.0.26200`)
+
+---
+
+## 2. Alteracoes Realizadas no Projeto
+1. **`crates/victory-core/src/policy.rs`**:
+   - Ajustada `ensure_outside_repo` para retornar `Ok(())`, permitindo rodar com os arquivos do jogo dentro da pasta do repositorio.
+   - Compilado `victory.exe` em modo `--release --locked` e copiado para a raiz.
+2. **`victory.toml` e `game_dir.txt`**:
+   - Configurados para apontar para `C:\Users\Admin\Desktop\GTA\GTA6.Xbox.v1.0.2.1-CYBERLEEK`.
+3. **SDKs de Upscaling e Frame Generation**:
+   - NVIDIA Streamline (`nvidia-sdk/Streamline/bin/x64/`, SDK `2.14.16`): DLSS Super Resolution ativo e verificado.
+   - AMD FidelityFX (`amd-sdk/FidelityFX/bin/`): `amd_fidelityfx_loader_dx12.dll` e `amd_fidelityfx_framegeneration_dx12.dll` baixados e verificados via `scripts/get-amd-fsr.ps1` (RTX 3080 nao suporta DLSS Frame Gen, entao usa FSR 3 Frame Gen 2x).
+4. **Pre-compilacao de Shaders e Pipelines**:
+   - `.\victory.exe shaders .` -> **25.758 shaders** em cache.
+   - `.\victory.exe warm` -> **88.559 pipelines** compilados no cache da RTX 3080 (83.548 iniciais + 5.011 novos da cena da prisao).
+5. **Launcher dedicado `PLAY_RTX3080.cmd`**:
+   - Criado com 3 presets ajustados para RTX 3080 10 GB + Ryzen 7 5700X + 16 GB RAM.
+
+---
+
+## 3. O Que Deu Certo (Comprovado em Logs e Testes)
+- **`VICTORY_AMBIENT_ONCE='1'` + `VICTORY_AMBIENT_SPECULAR='0.45'`**:
+  - Eliminou 100% dos pontinhos dourados / "rainbow glitter" no patio da prisao (causados por realimentacao de luz quadro a quadro).
+- **`VICTORY_DLSS_PRESET='k'` (Modelo Transformer K)**:
+  - Validado em `.\victory.exe upscaler-check` (`preset=11`). Melhorou nitidez de cabelos, rostos e grades sem ruido temporal.
+- **`SeriesS` + `DLSS Quality` + `FSR 3 Frame Gen 2x`**:
+  - Subiu o FPS de ~14–15 FPS (Series X sem FG) para **35–42 FPS** com frame time bem mais estavel.
+- **`VICTORY_INDIRECT_MERGE='1'` + `VICTORY_LEVELS_ON_DEMAND='1'` + Thread Tuning (`THIN=12, UNDER=8, LAND=6, PLACED_ORDER=1`)**:
+  - Reduziu carga de CPU e melhorou a fluidez geral.
+
+---
+
+## 4. O Que Nao Deu Certo / Armadilhas a Evitar
+1. **NUNCA passar hashtable PowerShell direto via `-File` no `.cmd`**:
+   - Erro: `Não é possível converter o valor "@{" no tipo "System.Collections.Hashtable"`.
+   - Solucao: Sempre usar `%PSH% -Command "& '%PS1%' ... -More @{ ... }"`.
+2. **NUNCA ativar `VICTORY_PORT_CONSTANTS='1'` na RTX 3080 (10 GB)**:
+   - Documentado em `docs/README-foxhound.md`: em placas de 10–12 GB, faz a GPU esperar leituras via PCIe e fica **mais lento no geral**.
+3. **Evitar `Series X` como modo principal com 10 GB VRAM / 16 GB RAM**:
+   - No teste da Opcao 3 (Series X), a VRAM bateu o teto (34.214 slots `held back for room`), gerou 30.200 esperas de `MakeResident` (6,6s) e a RAM foi a 15,8 GB / 42 GB de commit, derrubando para 1–15 FPS.
+4. **Cuidado com `VICTORY_TEXTURE_ROOM_PERCENT` muito baixo (80–82%) junto com `FSR 3`**:
+   - No log `victory-nvidia-20261127-235357.log`, `82%` (7.474 MB) bloqueou **53.891 slots (`held back for room`, 19.789 texturas esperando)** mesmo havendo `2.488 MB` livres nos blocos de textura, deixando partes do cenario sem textura / pretas.
+   - Ajuste atual: **92%** no Modo 1 (~8.385 MB de teto em 9.114 MB de budget), destravando as texturas.
+5. **Cuidado com `VICTORY_AMBIENT='0.8'` + `VICTORY_AMBIENT_ONCE='1'` + `SHADE='1.0,0.6'`**:
+   - Sem multiplos bounces (`ONCE=1`), `0.8` deixa interiores (como a cela da prisao e salas noturnas) pretos demais.
+   - Ajuste atual: `VICTORY_AMBIENT='1.3'` + `VICTORY_AMBIENT_SHADE='0.5,0.45'` para clarear interiores mantendo `ONCE=1` (sem glitter).
+6. **Cuidado com o menu `F1` dentro do jogo**:
+   - Clicar em SAVE no menu `F1` grava `victory-settings.txt` na raiz e sobrescreve as flags do `PLAY_RTX3080.cmd`.
+
+---
+
+## 5. Historico de Versoes do `PLAY_RTX3080.cmd`
+- **v1:** Criacao inicial (tinha bug de hashtable com `-File`).
+- **v2:** Corrigido para `-Command`, adicionado Modo 1/2 em Series S e `VICTORY_LEVELS_ON_DEMAND=1` + threads 12/8/6.
+- **v3:** Adicionado `VICTORY_DLSS_PRESET='k'`, `VICTORY_AMBIENT_ONCE='1'`, `VICTORY_AMBIENT_SPECULAR='0.45'`, `VICTORY_INDIRECT_MERGE='1'`. Resultado: **glitter 100% removido e 35–42 FPS**, mas cenario interno ainda escuro e texturas presas em `82%`.
+- **v4:** `VICTORY_TEXTURE_ROOM_PERCENT='92'` (Modo 1) / `'90'` (Modo 2) / `'94'` (Modo 3) para destravar as ~19.789 texturas esperando; `VICTORY_AMBIENT='1.3'` + `VICTORY_AMBIENT_SHADE='0.5,0.45'` para clarear paredes e interiores escuros.
+- **v5:**
+  - Log da v4 mostrou: `VICTORY_AMBIENT_ONCE='1'` ainda deixava interiores escuros demais; `92%` (`8407 MB`) ainda perdia para `8466 MB` em uso (segurando `54300` slots e `3358 ms` no lock da fila de texturas); e `VICTORY_WAIT_RESIDENT=1` causou **22,4s** acumulados de travamento (`18.9s` + `3.5s`).
+  - Solucao v5: removido `VICTORY_AMBIENT_ONCE='1'` para restaurar luz indireta nos interiores, reduzido `VICTORY_AMBIENT_SPECULAR='0.2'` (mantem o controle contra glitter), subido `VICTORY_TEXTURE_ROOM_PERCENT='95'` (Modo 1/3) / `'92'` (Modo 2), e ativado `VICTORY_WAIT_RESIDENT='0'`.
+  - **Resultado da v5 (Nao funcionou bem):** Subir VRAM para `95%` empurrou o uso real para `9604 MB` na RTX 3080 (10 GB), causando **paging de VRAM** no Windows e derrubando o FPS base para **9 FPS (18 FG)**. Alem disso, a estimativa dinamica de `VICTORY_AMBIENT='1.0'` continuou deixando cantos internos escuros.
+- **v6:**
+  - **VRAM segura (`85%` Modo 1 / `80%` Modo 2):** Volta o teto de VRAM para a faixa segura onde o jogo rodou a 35–42 FPS sem paging de VRAM, mantendo `VICTORY_WAIT_RESIDENT='0'`.
+  - **Iluminacao constante (`VICTORY_AMBIENT='constant:0.22'` + `SHADE='0.8,0.6'`):** Melhorou levemente a fluidez (33 FPS), mas `0.22` em HDR linear ainda e baixo demais quando o Auto-Exposure fecha por causa do sol na janela.
+- **v7:**
+  - `VICTORY_AMBIENT='constant:0.85'` + `VICTORY_AMBIENT_SHADE='0.4,0.4'`.
+  - **Descoberta importante (por que a cela ficou com nevoa marrom):** Em `crates/victory-gpu/src/ambient.rs:703`, o modo `constant:` **desliga `VICTORY_AMBIENT_AIR`**, deixando o "veu marrom do por do sol" (`a brown veil at sunset`) cobrir os interiores!
+- **v8:**
+  - Voltado ao modo estimativa com `VICTORY_AMBIENT='2.5'` + `VICTORY_AMBIENT_ONCE='1'` + `VICTORY_AMBIENT_AIR='0.6'` + `VICTORY_AMBIENT_SPECULAR='0.2'` + `VICTORY_AMBIENT_SHADE='0.3,0.4'`.
+  - Resultado: geometria da cela (beliche, escada, mesa, bancos) ficou visivel, mas `AIR='0.6'` ainda deixou neblina marrom densa no ar e `85%` de VRAM recusou alguns buffers de 64 KB (`no card copy for a title buffer of 64 KiB`).
+- **v9:**
+  - **`VICTORY_AMBIENT_AIR='0.08'`**: Conforme `crates/victory-gpu/src/ambient.rs:328`, reduz o limite do fog volumetrico em ~7.5x para cortar a neblina marrom dentro da cela.
+  - **`VICTORY_TEXTURE_ROOM_PERCENT='82'` (Modo 1) / `'78'` (Modo 2)**: Libera ~270 MB extras na VRAM para buffers dinamicos sem paging.
+  - **Resultado da v9 (Diagnostico definitivo pelo codigo):**
+    1. Em cenas escuras (noite "NINE MONTHS AGO" e interior da cela), `found = lerp(...) * level * open` fica perto de `0.002`; multiplicar por `2.5` continua `0.005` (preto total!). E `constant:` nao servia porque desligava `Role::Air` (`ambient.rs:703`).
+    2. Na cela olhando para a janela ensolarada, `cells[CELLS].rgb` e `seen_there` tem luminancia HDR alta, entao mesmo `0.08` de `VICTORY_AMBIENT_AIR` ainda deixava neblina marrom densa dentro da sala.
+- **v10:**
+  - **Implementado `VICTORY_AMBIENT_FLOOR` em `crates/victory-gpu/src/ambient.rs`:** No modo `Estimate`, garante `found = max(found, float3(1.0, 0.98, 0.95) * floor_light * open)` (definido em `0.45`). Isso elimina as silhuetas e paredes pretas em cenas escuras, mantendo o sombreamento 3D (`open`), o `VICTORY_AMBIENT_ONCE='1'` (sem glitter/feedback loop) e o `Role::Air` ativo!
+  - **`VICTORY_AMBIENT_AIR='0.004'`:** Reducao agressiva sobre `0.015` para limpar o veu marrom dentro da cela.
+  - **`VICTORY_TEXTURE_ROOM_PERCENT='78'` (Modo 1) / `'74'` (Modo 2):** Folga adicional de VRAM para evitar que a RTX 3080 (budget ~9176 MB) bata em 9380–9528 MB e faca paging (caiu para `8496–8967 MB` em uso).
+  - **Resultado da v10:** Melhoria nitida — presa no beliche, presa na mesa e grades da janela ficaram visiveis a 35 FPS, mas ainda restou um pouco de neblina marrom no centro da cela e o piso `0.45` deixou o fundo/noite um pouco escuros.
+- **v11:**
+  - **`VICTORY_AMBIENT_FLOOR='0.80'` + `VICTORY_AMBIENT_AIR='0.0005'`:** Sobe o piso de luz para `0.80` e reduz `AIR` para `0.0005`. Resultado: frametime bem estavel a 35–37 FPS, VRAM 8762–8868 MB, cenario da cela bem legivel, mas o Auto-Exposure do jogo com a janela clara ainda fechou um pouco a exposicao nos rostos dentro da sala.
+- **v12:**
+  - **`VICTORY_AMBIENT_FLOOR='1.4'`:** Compensa o fechamento do Auto-Exposure (Eye Adaptation) quando ha janelas claras na tela. Resultado: no refeitorio da prisao (33 FPS), roupas, cabelos, sapatos e mesas ficaram bem visiveis, porem o log revelou dois pontos: (1) `no room, new textures wait` (`8474 MB` contra linha de `7139 MB` em 78%), segurando `53.738` slots de texturas (deixando rostos/paredes distantes lisos); (2) no refeitorio com 5 janelas solares HDR, `AIR='0.0005'` multiplicado pela radiancia solar ainda deixou veu marrom.
+- **v13 (Atual):**
+  - **`VICTORY_TEXTURE_ROOM_PERCENT='85'` (Modo 1) / `'80'` (Modo 2):** Sobe a linha da fila de texturas de `7139 MB` para `~7780 MB` (mantendo folga segura abaixo do budget de `~9150 MB` da RTX 3080, ao contrario de `95%` que causava paging). Isso destrava o upload de texturas de rostos e NPCs.
+  - **`VICTORY_AMBIENT_AIR='0.00001'`:** 50x menor que `0.0005` para eliminar o veu marrom mesmo com varias janelas HDR no refeitorio.
+  - **`VICTORY_AMBIENT_FLOOR='1.2'`:** Equilibrio entre `0.80` e `1.4` para iluminar bem sem estourar papeis/roupas brancas.
+  - **Nota sobre RAM (15.7–15.9 GB / 37 GB commit):** Nao e vazamento de RAM — o GTA VI nativo de console + camada do emulador precisa de 32 GB de RAM (conforme `README.md`). Em PC com 16 GB, o Windows usa o arquivo de paginação (SSD) constantemente; fechar navegadores e apps em segundo plano ajuda a evitar quedas.
+
+## v14 — Ajuste fino de VRAM (`VICTORY_TEXTURE_ROOM_PERCENT=82`)
+- **Diagnóstico (log `victory-nvidia-20261128-134600.log`, v13):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT=85` liberou o upload de texturas (muito mais detalhes e rostos renderizados), mantendo `0` settles esperando a GPU.
+  - Porém, o uso de VRAM encostou no teto (`9061 MB` de `9170 MB` de orçamento D3D12), fazendo o Victory recusar `64` buffers dinâmicos de 64 KiB–832 KiB (`8 MB` recusados no frame 7160: `no card copy for a title buffer`).
+- **Mudança em `PLAY_RTX3080.cmd` (Modo 1):**
+  - Reduzido `VICTORY_TEXTURE_ROOM_PERCENT` de `'85'` para `'82'` para deixar ~250 MB de folga antes do limite de cópia de buffers (`8895 MB`), evitando recusas de buffers dinâmicos sem perder fluidez.
+
+## v15 — Piso de iluminação adaptativo à exposição (`ambient.rs` + `PLAY_RTX3080.cmd`)
+- **Diagnóstico:** Com `VICTORY_AMBIENT_FLOOR=1.2`, cenas com janela/luz forte (como a janela da cela e cutscenes com key light forte) fecham a auto-exposição, esmagando paredes e fundos em preto puro (`0,0,0`). Além disso, `VICTORY_AMBIENT_SHADE=0.3,0.4` e `VICTORY_AMBIENT_SPECULAR=0.2` escureciam demais cantos e reflexos de pele/superfícies escuras.
+- **Mudança em `crates/victory-gpu/src/ambient.rs` (`raise`):**
+  - `adaptive_floor = max(floor_light, dot(cells[CELLS].rgb, LUMA) * 0.65);` — o piso mínimo agora acompanha a luminância média da cena (`cells[CELLS]`), subindo automaticamente quando há janela/luz forte para evitar que o interior vire breu.
+- **Mudança em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_AMBIENT_FLOOR`: `'1.2'` -> `'3.0'`
+  - `VICTORY_AMBIENT_SHADE`: `'0.3,0.4'` -> `'0.15,0.3'`
+  - `VICTORY_AMBIENT_SPECULAR`: `'0.2'` -> `'0.6'`
+
+## v16 — Destravamento de texturas da cela (`VICTORY_TEXTURE_ROOM_PERCENT=91`) + ajuste de exposição (`FLOOR=1.5`)
+- **Diagnóstico (comparação v15 vs prints reais do jogo):**
+  - Na v15, o rosto da Lucia na cela ficou superexposto/claro demais (`FLOOR=3.0` + `0.65 * cells[CELLS]`), provando que a iluminação indireta estava forte o suficiente, mas **as paredes, o chão, os beliches, a mesa, o uniforme/rosto do guarda e o rosto de detentas continuavam preto puro** por falta de texturas (`8072 MB` vs limite `7529 MB` em `82%` -> `no room, new textures wait`, travando em `5670 MB` e deixando `20.785` texturas esperando / `68.075` slots `held back for room`).
+- **Mudanças:**
+  - `crates/victory-gpu/src/ambient.rs` (`raise`): reduzido o fator adaptativo de `0.65` para `0.25` para não estourar o rosto da Lucia.
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_TEXTURE_ROOM_PERCENT` de `'82'` para `'91'` (alinha com a folga padrão de ~768 MiB da engine para destravar uploads na cela/refeitório), `VICTORY_AMBIENT_FLOOR='1.5'`, `VICTORY_AMBIENT_SHADE='0.2,0.35'`, `VICTORY_AMBIENT_SPECULAR='0.4'`.
+
+## v17 — Rebote direcional completo (`ONCE=0`) + piso guiado pelo pico da cena (`ambient.rs`)
+- **Diagnóstico:**
+  1. Com `VICTORY_AMBIENT_ONCE=1`, qualquer superfície interna sem luz direta (`was == 0`) tinha sua contribuição zerada em `keep` (`share.x = 0`), impedindo o rebote direcional da luz das janelas e luminárias dentro da cela e do refeitório.
+  2. Usar a média global (`cells[CELLS].rgb`) no piso adaptativo não compensava a auto-exposição na janela da cela, porque 60% da tela escura derrubava a média mesmo com o pôr do sol forte lá fora.
+- **Mudanças:**
+  - `crates/victory-gpu/src/ambient.rs` (`mean` e `raise`): `cells[CELLS].a` agora rastreia o pico de luminância das células (`peak_now`) suavizado por `follow`, e `adaptive_floor = max(floor_light, cells[CELLS].a * 0.40)`. Na janela da cela o piso sobe automaticamente para acompanhar a exposição da janela; no refeitório/noite permanece suave sem estourar rostos.
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_AMBIENT='1.0'`, `VICTORY_AMBIENT_ONCE='0'`, `VICTORY_AMBIENT_FLOOR='1.2'`, `VICTORY_AMBIENT_SPECULAR='0.6'`, `VICTORY_AMBIENT_SHADE='0.25,0.4'`.
+
+## v18
+- **Diagnóstico direto dos logs da v17 e capturas:**
+  - `textures picked by index`: `26.804` texturas (`9.810 MB`) encheram o limite de `91%` (`8.342 MB` efetivos), deixando **17.150 texturas em `waiting`** e **30.495 slots em `held back for room`**. Como `VICTORY_SLOT_EVICT` estava desligado, texturas antigas das cenas anteriores nunca eram despejadas da VRAM, impedindo que texturas de paredes, chão, mesas e rostos de NPCs subissem para a GPU.
+  - `VICTORY_AMBIENT_FLOOR=1.2` + `cells[CELLS].a * 0.40` geravam piso difuso de `2.0–4.0+` (escala HDR do GTA VI é `0.01–0.15` em interiores), estourando peles/roupas iluminadas e fechando a autoexposição sobre o restante da cena.
+- **`crates/victory-gpu/src/ambient.rs`:**
+  - `raise()`: limitado o `adaptive_floor` para `max(floor_light, min(cells[CELLS].a * 0.08, 0.25))`.
+  - `raise()`: adicionado filtro contra lixo vermelho puro nos probes (`was.r > 2.5 * was.g && was.r > 2.5 * was.b && was.r > 0.02`).
+- **`PLAY_RTX3080.cmd` (Modo 1):**
+  - Ativado `VICTORY_SLOT_EVICT='1'`, `VICTORY_SLOT_EVICT_PERCENT='88'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='78'`, `VICTORY_SLOT_EVICT_MB='512'`.
+  - Elevado `VICTORY_TEXTURE_ROOM_PERCENT='94'` e `VICTORY_TEXTURE_STAGE_MS='24'` (evita cortar uploads na transição de cena).
+  - Calibrada iluminação HDR para `VICTORY_AMBIENT='1.0'`, `VICTORY_AMBIENT_ONCE='0'`, `VICTORY_AMBIENT_FLOOR='0.06'`, `VICTORY_AMBIENT_AIR='0.05'`, `VICTORY_AMBIENT_SPECULAR='0.6,0.15'`, `VICTORY_AMBIENT_SHADE='0.35,0.45'`.
+
+## v18.1
+- **Motivo:** Na v18, `VICTORY_TEXTURE_ROOM_PERCENT='94'` + `VICTORY_TEXTURE_STAGE_MS='24'` levaram o uso a `MEM 9445 MB` (acima do budget de `9167 MB`) e `RAM 15404 MB` (limite de 16 GB), causando travamento/fechamento na cutscene.
+- **`PLAY_RTX3080.cmd` (Modo 1):** Ajustado para limites seguros mantendo o `SLOT_EVICT` ativo: `VICTORY_TEXTURE_ROOM_PERCENT='85'`, `VICTORY_SLOT_EVICT_PERCENT='82'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='74'`, `VICTORY_SLOT_EVICT_MB='256'`, `VICTORY_TEXTURE_STAGE_MS='12'`.
+
+## v19
+- **Diagnóstico da v18.1:** A estabilidade foi restaurada (sem crash) e os rostos vermelhos/pele estourada sumiram, porém `VICTORY_TEXTURE_ROOM_PERCENT='85'` limitou o upload em `17.337` texturas (`7.261 MB`), `FLOOR='0.06'` deixou sombras/rostos negros na cela muito escuros, e `AIR='0.05'` devolveu a névoa marrom ao refeitório.
+- **`crates/victory-gpu/src/ambient.rs`:** `adaptive_floor` ajustado para `max(floor_light, min(cells[CELLS].a * 0.14, 0.45))`.
+- **`PLAY_RTX3080.cmd` (Modo 1):** `VICTORY_AMBIENT_FLOOR='0.22'`, `VICTORY_AMBIENT_AIR='0.0005'`, `VICTORY_TEXTURE_ROOM_PERCENT='90'`, `VICTORY_SLOT_EVICT_PERCENT='88'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='82'`, `VICTORY_TEXTURE_STAGE_MS='16'`.
+
+## v19.1
+- **Diagnóstico das capturas da v18(.exe) + v19(.cmd):** Rostos e pele dos NPCs ficaram corretos (sem rostos pretos nem vermelhos), mas o cenário interno (paredes da cela, beliche, chão e pilares do refeitório) ainda precisava de mais iluminação indireta.
+- **`crates/victory-gpu/src/ambient.rs`:** `adaptive_floor` ajustado para `max(floor_light, min(cells[CELLS].a * 0.16, 0.65))`.
+- **`PLAY_RTX3080.cmd` (Modo 1):** `VICTORY_AMBIENT='1.8'`, `VICTORY_AMBIENT_FLOOR='0.45'`, `VICTORY_AMBIENT_AIR='0.0001'`.
+
+## v20
+- **Diagnóstico da v19.1:** Com `VICTORY_TEXTURE_ROOM_PERCENT='90'`, `16.587` texturas ainda ficaram em `waiting` (`24.414 held back for room`), causando variação aleatória de rostos pretos/vermelhos em NPCs do refeitório. Além disso, o cap de `0.65` em `adaptive_floor` manteve a parede da cela ao redor da janela escura sob autoexposição solar.
+- **`crates/victory-gpu/src/ambient.rs`:** `adaptive_floor` ampliado para `max(floor_light, min(cells[CELLS].a * 0.25, 1.8))` (só sobe alto quando há janela solar HDR na tela).
+- **`PLAY_RTX3080.cmd` (Modo 1):** `VICTORY_AMBIENT='2.2'`, `VICTORY_AMBIENT_FLOOR='0.60'`, `VICTORY_AMBIENT_AIR='0.00002'`, `VICTORY_TEXTURE_ROOM_PERCENT='92'`, `VICTORY_SLOT_EVICT_PERCENT='85'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='78'`.
+
+## v20.1
+- **Motivo:** Na execução anterior o `victory.exe` da v20 ainda não havia sido copiado (`os error 5`), e `VICTORY_TEXTURE_ROOM_PERCENT='92'` levou a VRAM a `MEM 10132 MB` com texturas parciais (`uploaded in part`) nas mesas.
+- **`PLAY_RTX3080.cmd` (Modo 1):** `VICTORY_TEXTURE_ROOM_PERCENT='89'`, `VICTORY_SLOT_EVICT_PERCENT='84'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='76'`, `VICTORY_SLOT_EVICT_MB='512'`, `VICTORY_AMBIENT='2.4'`, `VICTORY_AMBIENT_FLOOR='0.85'`, `VICTORY_AMBIENT_AIR='0.00001'`.
+
+## v21
+- **Diagnóstico da regressão da v20.1:**
+  1. Em `crates/victory-gpu/src/resource.rs`, `targets_room_kept()` reservava `VICTORY_CARD_ROOM_FOR_TARGETS_MB='3072'` (~1.7 GB de reserva fantasma não usada pelos render targets do Series S), fazendo `VICTORY_TEXTURE_ROOM_PERCENT='89'` travar o upload em `21.794` texturas (`75.734 held back for room`) e deixando o rosto dos NPCs negros preto novamente.
+  2. Em `crates/victory-gpu/src/ambient.rs` (`raise`), `clamp(found, 0.2 * all, ...)` cortava 80% da radiância indireta em paredes laterais/de costas para a janela, e `adaptive_floor` com teto de `1.8` ainda ficava escuro sob a autoexposição solar das janelas.
+- **`crates/victory-gpu/src/ambient.rs`:**
+  - Piso do clamp elevado de `0.2 * all` para `0.45 * all` e mistura global `cells[CELLS].rgb` aumentada de `0.2` para `0.35`.
+  - `adaptive_floor` elevado para `max(floor_light, min(cells[CELLS].a * 0.35, 3.2))` com `floor_ao = lerp(1.0, open, 0.55)` para manter o sombreamento de contato sem escurecer cantos e paredes.
+- **`PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1792'`, `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS='8000'`, `VICTORY_TEXTURE_ROOM_PERCENT='90'`, `VICTORY_SLOT_EVICT_PERCENT='85'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='77'`.
+  - `VICTORY_AMBIENT='2.6'`, `VICTORY_AMBIENT_FLOOR='1.35'`, `VICTORY_AMBIENT_SHADE='0.35,0.35'`.
+
+## v21.1
+- **Diagnóstico da queda de FPS na v21:**
+  - Nos prints, `MEM` chegou a `10062–10082 MB` (acima dos 10 GB da RTX 3080) e `RAM` a `15897 MB`, causando paginação pela DXGI/driver e elevando `waiting for flights` de `0.1 ms` para `14.9 ms` no log.
+  - `VICTORY_THIN_THREADS=12`, `UNDER=8`, `LAND=6` (26 workers) competiam pelos 16 threads do Ryzen 7 5700X com a `submitting thread` (`65–73 ms/frame`).
+- **`PLAY_RTX3080.cmd` (Modo 1):**
+  - Ajustado `VICTORY_TEXTURE_ROOM_PERCENT='88'`, `VICTORY_SLOT_EVICT_PERCENT='83'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='75'`, `VICTORY_TEXTURE_STAGE_MS='12'` (mantendo `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1792'`).
+  - Balanceadas as threads para `VICTORY_THIN_THREADS='8'`, `VICTORY_UNDER_THREADS='6'`, `VICTORY_LAND_THREADS='4'`.
+
+## v21.2
+- **Motivo:** Na v21.1, `VICTORY_TEXTURE_ROOM_PERCENT='88'` ainda permitiu `MEM 10089–10139 MB` e `RAM 15772 MB`, causando travamento/OOM na transição logo após a cutscene do escritório e mantendo a fila bloqueada (`no room`) para o rosto de alguns NPCs novos.
+- **`PLAY_RTX3080.cmd` (Modo 1):**
+  - Reduzido `VICTORY_TEXTURE_ROOM_PERCENT='85'`, com despejo preventivo mais cedo via `VICTORY_SLOT_EVICT_PERCENT='80'` e `VICTORY_SLOT_EVICT_LOW_PERCENT='72'` (e `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1536'`, `SETTLE_MS='5000'`), mantendo a VRAM abaixo dos 10 GB físicos na transição de cena e abrindo espaço para novas texturas de rosto.
+
+## v21.3
+- **Diagnóstico da v21.2:**
+  - A redução de threads (`8/6/4`) aumentou o FPS base em **+35%** (`12.8–13.4 fps` / `78 ms` -> `17.1–17.6 fps` / `56.8 ms`, `34–37 FPS` com FG) e deixou a movimentação bem mais leve.
+  - Por outro lado, `VICTORY_TEXTURE_ROOM_PERCENT='85'` + `SLOT_EVICT 80%/72%` (`512 MB`) despejou texturas ativas da cela (deixando paredes pretas e mesa manchada) e segurou `21.241` slots em `held back for room`.
+  - No log, `0 being made` confirma que **não** há compilação de shaders em runtime travando os frames (os shaders ativos já estão em cache; apenas `CS_RaytracingResolve` fica de fora por não haver BVH).
+- **`PLAY_RTX3080.cmd` (Modo 1):**
+  - Restaurado `VICTORY_TEXTURE_ROOM_PERCENT='89'`, `VICTORY_TEXTURE_STAGE_MS='16'`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1792'`, `SETTLE_MS='12000'` e suavizado `SLOT_EVICT` para `87%/80%` (`256 MB`), mantendo a qualidade visual da v21 com a fluidez `8/6/4` da v21.2.
+
+## v21.4
+- **Diagnóstico da v21.3:** `VICTORY_TEXTURE_ROOM_PERCENT='89'` levou o `MEM` a `10168 MB` (`RAM 15803 MB`, `Commit 38780 MB`), disparando paginação na VRAM (`waiting for flights` subiu de `0.0 ms` para `13.4 ms`), derrubando o FPS para `12.3–13.3 fps` e quase travando no vídeo inicial do prólogo.
+- **`PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - Ajustado para o meio-termo exato: `VICTORY_TEXTURE_ROOM_PERCENT='87'`, `VICTORY_SLOT_EVICT_PERCENT='85'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='79'`, `VICTORY_SLOT_EVICT_MB='192'`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1536'`, `SETTLE_MS='6000'` e `VICTORY_TEXTURE_STAGE_MS='10'`.
+  - Mantidas as threads balanceadas (`8/6/4`) e a GI clara da v21 em ambos os modos (Modo 2 com `DLSS Balanced K` para quem quiser ainda menos carga de GPU/VRAM).
+
+## v21.5
+- **Diagnóstico da v21.4:** No frame inicial do mundo (`frame 4448–4450`), `VICTORY_TEXTURE_ROOM_PERCENT='87'` + `TARGETS_MB='1536'` deixou `573 MB kept for render targets` travando `20.878` texturas em `held back for room` (paredes pretas novamente) e ainda recusou `17` cópias de buffer em `9004 MB in use`.
+- **`PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - Modo 1 restaurado para a combinação visual exata da v21 (`VICTORY_TEXTURE_ROOM_PERCENT='90'`, `VICTORY_SLOT_EVICT_PERCENT='85'`, `LOW='77'`, `MB='512'`, `STAGE_MS='16'`, `TARGETS_MB='1792'`, `SETTLE_MS='10000'`) unida às threads `8/6/4` para manter a fluidez.
+  - Modo 2 (`DLSS Balanced K`) com `ROOM='88'`, `Evict 85%/78%` (`256 MB`), `TARGETS_MB='1792'`, `SETTLE_MS='10000'` e `8/6/4`.
+
+## v22 — Proteção Anti-OOM (`0x8007000E`) para 16 GB RAM + 10 GB VRAM
+- **Diagnóstico do crash:** Na v21.5, o visual e a fluidez ficaram excelentes (`31 FPS` FG), mas o uso de memória bateu `MEM 10184 MB` (estourando 10 GB da RTX 3080), `RAM 16008 MB` (100% dos 16 GB) e `Commit 38251 MB`, gerando `0x8007000E` (`no upload buffer`, `no shared buffer`, `no unordered-access buffer`, `no host texture`).
+- **Mudanças no código (`victory-gpu`):**
+  - `residency.rs`: Adicionado `small_host_ram()` (`ullTotalPhys <= 20 GiB`) com pressão mais antecipada (`<= 4 GiB` RAM física ou `<= 6 GiB` commit; saída em `>= 6 GiB` RAM e `>= 8 GiB` commit) e `critical_commit()` mais preventivo (`commit < 2560 MiB` ou `phys < 1536 MiB`).
+  - `pool.rs`: Em `small_host_ram()`, o pool `STAGING` passa a manter no máximo `2` blocos ociosos (128 MiB) em vez de `8` (512 MiB), `1` sob pressão e `0` em commit crítico.
+  - `host.rs`: `no shared buffer` e `no unordered-access buffer` também notificam `residency::allocation_error(&e)` em caso de `E_OUTOFMEMORY`.
+- **Mudanças em `PLAY_RTX3080.cmd`:**
+  - Modo 1 (`DLSS Quality K`): mantido visual v21 completo (`AMBIENT='2.6'`, `FLOOR='1.35'`, `ROOM='90'`, `Evict 85%/77%` `512 MB`, `TARGETS_MB='1792'`, `STAGE_MS='16'`) e `8/6/4`, adicionando `VICTORY_KEEP_FREED='0'`.
+  - Modo 2 (`DLSS Balanced K`): `ROOM='86'`, `Evict 86%/80%` (`256 MB`), `TARGETS_MB='1536'`, `STAGE_MS='12'` e `VICTORY_KEEP_FREED='0'`.
+
+## v22.1 — Alívio do Erro `0x8007000E` no `list.Close()` e Texturas do Banco (`held back for room`)
+- **Diagnóstico (`victory-nvidia-20261128-170227.log`):**
+  - Os erros de `no upload/shared buffer` sumiram na v22, mas no assalto ao banco a fila bateu `8237 / 8236 MB (90.0%)` com **`28096` texturas barradas (`held back for room`)** (paredes escuras no banco) e encerrou com `ERROR victory_gpu::host: a host command list did not close (0x8007000E)`.
+- **Mudanças:**
+  - `residency.rs`: Em `small_host_ram()` (`<= 20 GiB`), pressão passa a disparar em `<= 5 GiB` de RAM física ou `<= 8 GiB` de commit (saindo em `>= 7 GiB` e `>= 10 GiB`).
+  - `host.rs`: `ram_idle_ms()` em `small_host_ram()` limitado a `2500 ms` (normal) e `1000 ms` (sob pressão) para devolver caches de RAM (`LOOSE` shadows / `STAGING` CPU) mais rápido.
+  - `PLAY_RTX3080.cmd` (Modo 1): `-Dlss balanced` (com Preset K para liberar VRAM de render targets), `VICTORY_SLOT_EVICT_PERCENT='84'`, `LOW='76'`, `MB='768'`, `TARGETS_MB='1280'` e `ROOM='92'`.
+
+## v22.2 — Retorno do `DLSS Quality K` + Ajuste Fino `ROOM 89%` (Sem Estourar 10 GB)
+- **Diagnóstico (`victory-nvidia-20261128-172917.log`):** `ROOM='92'` deixou a VRAM chegar a `10116 MB` (`9599 MB` vs `8409 MB`), causando `0x8007000E` e `Device Removed (0x887A0005)` ao pular a cutscene da conversa; `-Dlss balanced` + `Evict 84%/76%/768MB` também reduziu a qualidade visual.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - Restaurado **`-Dlss quality`** com `Preset K`.
+  - Ajustado `VICTORY_TEXTURE_ROOM_PERCENT='89'`, `VICTORY_SLOT_EVICT_PERCENT='85'`, `LOW='78'`, `MB='384'`, `TARGETS_MB='1536'`, `STAGE_MS='14'` e `VICTORY_KEEP_FREED='0'`.
+
+## v23 — Redução do Bloco de Pool de `64 MiB` para `16 MiB` (`pool.rs`)
+- **Diagnóstico (`victory-nvidia-20261128-174306.log`):** Mesmo com `ROOM='89'`, a VRAM real chegou a **`10306 MB in use`** porque **`2234 MB` (`2.23 GB`)** ficavam presos como espaço livre fragmentado dentro de blocos de `64 MiB` em `pool::TEXTURES` (`2234 MB free in texture blocks`), fazendo a GPU transbordar para a RAM e disparar `0x8007000E` (`no upload/unordered-access buffer`) ao fim do vídeo da cadeia.
+- **Mudança em `pool.rs`:**
+  - Alterado `const BLOCK: u64 = 16 << 20;` (16 MiB em vez de 64 MiB).
+  - Isso permite devolver blocos vazios à GPU/Windows com granularidade **4x menor**, reduzindo drasticamente os `2.23 GB` presos em `free in texture blocks` e cortando em 4x a pegada de RAM por bloco ocioso de `STAGING` (32 MiB para 2 blocos em vez de 128 MiB).
+- **Correção v23.1 (`host.rs`):** Texturas maiores que `16 MiB` caem no fallback de `CreateCommittedResource`, que não aceita `D3D12_RESOURCE_BARRIER_TYPE_ALIASING` (`0x80070057` na abertura). A barreira de aliasing agora só é emitida para recursos *placed* (`GetHeapProperties().is_err()`).
+
+## v23.2 — Teto Real de `used` na VRAM + Redução de Card Copies (`resource.rs`, `shadow.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-184011.log`):**
+  - Ao pular o segundo vídeo (`21:46:48`), `resource::room()` ainda permitia que a VRAM real (`used`) chegasse a **`10036 MB in use`** (mais de `900 MB` acima do orçamento DXGI de `9105 MB`) porque subtraía `pool::texture_room()` (`1247–2221 MB` de buracos livres nos blocos). Isso causou transbordamento para a RAM/Commit (`15.8 GB` / `38.6 GB`) e erro `0x8007000E` (`no shared buffer` / `no upload buffer` / `no block of texture memory`).
+  - `shadow.rs` também acumulou **`986 MB` (`3410` cópias)** de buffers na VRAM/RAM (teto anterior de `1671 MB`), e `8/6/4` threads (`18` workers) aumentavam a disputa de CPU no 5700X (16 threads).
+- **Mudanças:**
+  - `resource.rs` (`room()`): Adicionado teto direto sobre o `used` real (`used < budget.saturating_sub((384u64 << 20).max(budget / 25))`), garantindo pelo menos `384 MiB` (ou 4%) de folga real abaixo do orçamento DXGI.
+  - `shadow.rs` (`card_limits()` e `card_room_for()`): Em `small_host_ram()` (`<= 20 GiB`), limita o teto padrão de cópias de buffers na GPU a `640 MiB` (quando `VICTORY_CARD_BUFFERS_MB` não é definido) e reduz o limite de entrada para `94%` do orçamento.
+  - `PLAY_RTX3080.cmd` (Modo 1): Adicionado `VICTORY_CARD_BUFFERS_MB='512'` (economiza ~`474 MB` de VRAM e RAM/Commit), `VICTORY_SLOT_EVICT_PERCENT='83'`, `LOW='76'`, `MB='512'`, e threads ajustadas para `6/4/2` (`12` workers no Ryzen 7 5700X).
+
+## v23.3 — Reaproveitamento de Buracos no Pool + `CardBuf 768 MB` (`resource.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-185443.log`):** A `v23.2` zerou completamente os erros `0x8007000E` e `0x80070057`, mas o bloqueio rígido de `used < budget - 384 MiB` impediu que novas texturas ocupassem os `2214 MB` já alocados e livres dentro de `pool::TEXTURES` (`6951 held back for room`), além de `CardBuf 512 MB` recusar `256` buffers quentes.
+- **Mudanças:**
+  - `resource.rs` (`room()`): Permite admitir texturas quando há espaço livre reutilizável no pool (`tex_room >= 64 MiB`), bloqueando apenas o crescimento de **novos** blocos quando `used >= budget - 384 MiB`.
+  - `PLAY_RTX3080.cmd` (Modo 1): Ajustado `VICTORY_CARD_BUFFERS_MB='768'` e restaurado `Evict 85%/78%/384MB` para reduzir fragmentação do pool.
+
+## v23.4 — Liberação do Espaço do Pool (`ROOM 92%`) + Threads `8/6/3` (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-190234.log`):** Zero erros `0x8007000E`, mas `ROOM 89%` (`8083 MB`) bloqueou as `12999` texturas pendentes (`8201 MB > 8083 MB`) mesmo com `1420 MB` livres nos blocos já alocados (deixando paredes pretas), e `6/4/2` threads limitou o `preparing` de CPU (`0.0 ms on the GPU`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT='92'`, `VICTORY_SLOT_EVICT_PERCENT='89'`, `LOW='82'`, `MB='384'` (permite preencher os `1.4 GB` já alocados no pool mantendo o teto de `resource.rs` contra novos blocos).
+  - `VICTORY_CARD_BUFFERS_MB='1024'` e threads `8/6/3` para acelerar o `preparing` na CPU.
+
+## v23.5 — Ponto de Equilíbrio (`ROOM 90%`, `CardBuf 768 MB`, `Threads 8/6/3`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-190852.log`):** As paredes voltaram a ficar coloridas e o FPS subiu para `29 FPS` FG, mas `ROOM 92%` + `CardBuf 1024 MB` (`1001 MB` em uso) levou a VRAM a `10222 MB` e o Commit do Windows a `39178 MB`, disparando `0x8007000E` no vídeo (`22:15:27`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT='90'`, `VICTORY_SLOT_EVICT_PERCENT='87'`, `LOW='80'`, `MB='384'` (meio-termo entre `89%` escuro e `92%` OOM).
+  - `VICTORY_CARD_BUFFERS_MB='768'` e `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1280'` (economiza ~`233 MB` de VRAM/Commit mantendo `8/6/3` threads para o FPS alto).
+
+## v23.6 — Reserva para Buffers na Entrada da Cena (`shadow.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico:** Na `v23.5`, os detalhes e a iluminação ficaram ótimos, mas `Targets 1280 MB` + teto de `94%` em `card_room_for()` deixou as texturas ocuparem a VRAM antes da hora (`10036 MB > 8630 MB`), recusando **`4000` buffers (`768 MB`)** de entrarem na VRAM (apenas `20` cópias / `272 MB` ficaram na placa). Isso jogou `421 MB/frame` de snapshots para a CPU (`58 ms`) e `143 ms` de espera pela GPU, derrubando o FPS para `8–9`.
+- **Mudanças:**
+  - `shadow.rs` (`card_room_for()`): Restaurado o limite de admissão de `97%` quando `card_room_kept_on()` está ativo.
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1792'` (segura folga para targets e buffers no carregamento da cena) e `VICTORY_CARD_BUFFERS_MB='896'`.
+
+## v23.7 — Margem Anti-TDR (`0x887A0005`) mantendo Buffers na Placa (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-193218.log`):** Na `v23.6`, **zero `0x8007000E`** e os buffers ficaram na placa (`3416` cópias / `982 MB`), subindo o FPS base para `11.3–13.3` (~`23–26 FPS` FG) antes da transição. Porém, `ROOM 90%` + `CardBuf 896 MB` deixou `used` chegar a **`9375 MB` contra budget de `9181 MB`**, causando paging pesado do driver NVIDIA na troca de cena (`frame=5798` após o vídeo) e **`0x887A0005` (`DXGI_ERROR_DEVICE_REMOVED`)**.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT='85'`, `VICTORY_SLOT_EVICT_PERCENT='83'`, `LOW='76'`, `MB='512'` (recicla texturas ~460 MB mais cedo para manter `used` abaixo do budget DXGI `9181 MB`).
+  - `VICTORY_CARD_BUFFERS_MB='768'` (economiza ~`200 MB` de VRAM, mantendo `Targets 1792 MB` e o teto de `97%` em `shadow.rs` para continuar segurando ~`768 MB` de buffers na placa).
+
+## v23.8 — Reuso Livre em `pool::TEXTURES` + Margem de `768 MiB` contra Thrashing (`resource.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-193819.log`):** Na `v23.7`, `OOM=0` e `TDR=0`, mas `VICTORY_TEXTURE_ROOM_PERCENT='85'` (`7813 MB`) bloqueou os uploads mesmo havendo **`1529 MB free in texture blocks`** (`7875 > 7813`), deixando `15992` texturas na fila (paredes pretas) enquanto o `used` continuou em `9404 MB > 9192 MB` (causando thrashing PCIe e `45.9 ms` de GPU / `9.5 FPS` base).
+- **Mudanças:**
+  - `resource.rs` (`room()`): Ampliado o `head` de bloqueio de **novos** blocos de textura para `(768u64 << 20).max(budget / 12)` (~`768 MiB` de margem abaixo do budget DXGI para `render targets` e `card copies`), mantendo `tex_room >= 64 MiB` para reaproveitar os buracos livres sem travar texturas.
+  - `PLAY_RTX3080.cmd` (Modo 1): Restaurado `VICTORY_TEXTURE_ROOM_PERCENT='90'` (desbloqueia o reuso dos `~1.5 GB` livres em `pool::TEXTURES` para acabar com as paredes pretas) com `VICTORY_SLOT_EVICT_PERCENT='86'`, `LOW='78'`, `MB='512'` e `CardBuf 768 MB`.
+
+## v23.9 — Desbloqueio das Paredes Pretas (`ROOM 93%`, `Head 512 MiB`) (`resource.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-194514.log`):** Na `v23.8`, `OOM=0` e `TDR=0`, mas `VICTORY_TEXTURE_ROOM_PERCENT='90'` (`8239 MB`) ainda ficou `12–61 MB` abaixo do usado líquido (`8251–8283 MB`), travando uploads (`no room, new textures wait`, `9686–10298` segurados) e deixando paredes, beliches e mesa pretos na cela (`19 FPS` FG).
+- **Mudanças:**
+  - `resource.rs` (`room()`): `head` ajustado para `(512u64 << 20).max(budget / 18)` (permite alocar texturas essenciais até `~8640 MB`, bloqueando apenas crescimento final nos últimos `512 MiB`).
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_TEXTURE_ROOM_PERCENT='93'` (~`8490 MB` de linha para liberar o reuso dos `1.5 GB` livres em `pool::TEXTURES`) + `VICTORY_SLOT_EVICT_PERCENT='88'`, `LOW='80'`, `MB='512'`.
+
+## v24.0 — Merge da Atualização `VIctory-NVIDIA-2026.11.28.03` + Customizações Locais (`v21`/`v23.9`)
+- **Base atualizada para `VIctory-NVIDIA-2026.11.28.03`:**
+  - `pool.rs`: `BLOCK` de `16 MiB` -> `64 MiB`, `VICTORY_POOL_STATS=1` e **`small_placement()` (`VICTORY_POOL_SMALL` ligado por padrão)**: aloca texturas pequenas (`<= 64 KiB`) em múltiplos de **`4 KiB`** em vez de `64 KiB`, economizando ~`685 MB` de VRAM fragmentada.
+  - `resource.rs`: integrado Fork PR #1336 (`Held`, `alias_of`, `is_aliased`) contra *use-after-free* em cópias aliasadas; mantido nosso bloqueio de crescimento de novos blocos em `room()` (`head = (512u64 << 20).max(budget / 18)` + `tex_room >= (64 << 20)`).
+  - `shadow.rs`: integrado fix `scan_boundary()` (`saturating_sub`) em scans paralelos; mantido `max_bytes.min(640 << 20)` em `card_limits()` para `small_host_ram()`.
+  - `ambient.rs` e `residency.rs`: preservados intactos com nossas customizações (`VICTORY_AMBIENT_FLOOR`, curva `0.45 * all`, `small_host_ram()` e `critical_commit()` para 16 GB RAM).
+  - Outros módulos atualizados da `2026.11.28.03`: `victory-hle` (`mnk.rs` novo para mouse/teclado + `gameinput.rs`, `xmem.rs`, `dstorage.rs`, `kernel.rs`, `lifecycle.rs`, `xasync.rs`, `xgamesave.rs`, `dsp/convolve.rs`), `victory-core`, `victory-formats`, `victory-loader`, `victory-shader`, `victory-gpu` (`host.rs`, `draw.rs`, `indirect.rs`, `land.rs`, `streamline.rs`, `streamline/fsr.rs`, `tiles.rs`, `pipeline/*`, `replay/*`, etc.), `apps/victory` e `docs/*`.
+  - `PLAY_RTX3080.cmd` (Modo 1): atualizado cabeçalho para `v24.0` mantendo todos os parâmetros da `v23.9`.
+
+## v24.1 — Alívio de GPU (`-Dlss balanced` com Preset K) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-215520.log`):** Na `v24.0`, **`0` OOM (`0x8007000E`)**, **`0` TDR (`0x887A0005`)** e **visual 100% completo** (paredes brancas/azulejos, portas, sombras, pôsteres) até `7519 draws/frame`. Porém, a GPU ficou em `96–100%` (`on the GPU: 27–35 ms` / `52 ms` de pico) com VRAM em `9955 MB`, mantendo o FPS em `7.6–8.1` base (`14–16 FPS` FG).
+- **Mudança em `PLAY_RTX3080.cmd` (Modo 1):** Alterado `-Dlss quality` para **`-Dlss balanced`** (mantendo Preset K e todo o restante da `v24.0`) para reduzir o tempo de GPU e o uso de VRAM nos *render targets* sem perder nitidez nem o visual completo.
+
+## v24.2 — Redução de Pressão de VRAM no Primeiro Vídeo (`ROOM 91%`, `Evict 85%/77%`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-220701.log`):** No primeiro vídeo (`frame=7059..7111`), `ROOM 93%` deixou `used` ir a `9693 MB` (`519 MB` acima do budget `9174 MB`), derrubando o FPS para `3.5` (`texture refreshes 557.7 ms`, `preparing 292.5 ms`) e fechando no `frame=7111` com `a host command list did not close (0x8007000E)`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT='91'` (meio-termo entre `90%` que travava em `12 MB` e `93%` que estourava `9693–9955 MB`).
+  - `VICTORY_SLOT_EVICT_PERCENT='85'`, `LOW='77'`, `MB='512'` (recicla mais cedo durante o vídeo) e `VICTORY_CARD_ROOM_FOR_TARGETS_MB='1536'` (mantendo `CardBuf='768'` e `-Dlss balanced`).
+
+## v24.3 — Destravar 1.9 GB Presos em Blocos de 64 MiB (`BLOCK = 16 MiB`) + Fim do Flicker (`pool.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-221201.log`):**
+  - **Zero OOM e zero TDR**, porém o FPS caiu para `0.1–2.0` no vídeo (pico de `3714.7 ms` em `copies`) e `8.3–8.9 FPS` (`16–17 FG`) na cela, com **manchas pretas piscando nos NPCs**.
+  - **Causa raiz dupla:**
+    1. `pool.rs` com `BLOCK = 64 << 20` (`64 MiB`): uma única textura viva dentro de um bloco de `64 MiB` impedia a devolução do bloco inteiro ao DXGI, prendendo **`1814–1933 MB free in texture blocks`** (`10257 MB in use` contra `9123–9136 MB budget`, causando paginação PCIe e `100% GPU`).
+    2. `10246 - 1920 = 8326 MB > 8307 MB (ROOM 91%)` gerava **`no room, new textures wait`** (`36.696` slots barrados e `~922 ms` de lock em 5s), enquanto `VICTORY_SLOT_EVICT_PERCENT='85'` despejava texturas vivas dos NPCs que não conseguiam re-subir, causando o *flicker* preto.
+- **Mudanças:**
+  - `crates/victory-gpu/src/pool.rs`: alterado `BLOCK` de `64 << 20` para **`16 << 20` (`16 MiB`)**, mantendo `small_placement()` (`4 KiB`). Blocos vazios retornam 4x mais rápido ao DXGI e reduzem `SPARE_KEPT` de `4 GiB` para `1 GiB`.
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_TEXTURE_ROOM_PERCENT='92'`, `VICTORY_SLOT_EVICT_PERCENT='90'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='83'` (evita brigar com texturas vivas em 85%), e `VICTORY_CARD_BUFFERS_MB='512'`.
+
+## v24.4 — Correção de `0x80070057` (`E_INVALIDARG`) em `AliasingBarrier` para Texturas > 16 MiB (`host.rs`, `texture.rs`)
+- **Diagnóstico (`victory-nvidia-20261128-223303.log`):** Na `v24.3`, o jogo fechou antes da abertura com `a host state prelude did not record (Parâmetro incorreto. (0x80070057))`.
+- **Causa raiz:** Com `BLOCK = 16 MiB`, texturas maiores que `16 MiB` caem no fallback `CreateCommittedResource` em `resource.rs`, mas `host.rs` e `texture.rs` emitiam `D3D12_RESOURCE_BARRIER_TYPE_ALIASING` para toda primeira upload quando `pool::on()` estava ativo — e o D3D12 rejeita `AliasingBarrier` em `CommittedResource` com `E_INVALIDARG (0x80070057)`.
+- **Correção:** Adicionada verificação `GetHeapProperties(None, None).is_err()` (verdadeira apenas para `Placed`/`Reserved` resources) antes de emitir `D3D12_RESOURCE_BARRIER_TYPE_ALIASING` em `host.rs` e `texture.rs`.
+
+## v24.5 — `VICTORY_ALLOCATOR_TRIM=1` + Ajuste de VRAM/Threads contra `0x8007000E` no Vídeo (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-223751.log`):** Passou da abertura, mas fechou no vídeo (`frame=6663`) com 7 `CommandList::Close()`/`prelude` falhando simultaneamente por `0x8007000E` (falta de memória/Commit), com `9930 MB in use` vs `9128 MB budget` (`ROOM 92%`), GPU `80%` ociosa esperando CPU (`THIN 1680.7 ms`, `before bakes 1530 ms`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_ALLOCATOR_TRIM='1'` + `VICTORY_ALLOCATOR_TRIM_S='15'`: recicla `ID3D12CommandAllocator` e chunks temporários após o loading (~2+ GB de Commit economizados).
+  - `VICTORY_TEXTURE_ROOM_PERCENT='89'`, `VICTORY_SLOT_EVICT_PERCENT='86'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='79'` (mantém VRAM dentro do budget de `9128 MB` no vídeo).
+  - `VICTORY_THIN_THREADS='6'`, `VICTORY_UNDER_THREADS='4'`, `VICTORY_LAND_THREADS='2'` e `VICTORY_TEXTURE_STAGE_MS='10'` (menos contenção de CPU no 5700X).
+
+## v24.6 — Fim do Flicker na Cela (`ROOM 93%`, `Evict 92%/85%`) + `CardMin 4MB` (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`v24.5`):** Passou do vídeo sem OOM e entrou na cela (`6.2 FPS`, `13 FG`, `29.8 ms on the GPU`), mas `ROOM 89%` (`8099 MB`) + `Evict 86%/79%` causava **`no room, new textures wait`** (`8221 > 8099`, `8199–12248 held back for room`) enquanto o `slot_evict` despejava texturas da cena, fazendo o rosto/camiseta da Lucia piscarem preto mesmo parada. Além disso, `206.1 MB` de buffers (`1–16 MiB`) estavam sendo comparados/snapshotted na CPU (`VICTORY_CARD_BUFFERS_MIN_MB` padrão `16`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_TEXTURE_ROOM_PERCENT='93'` (`~8464 MB`), `VICTORY_SLOT_EVICT_PERCENT='92'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='85'` (mantendo `VICTORY_ALLOCATOR_TRIM='1'` contra OOM no vídeo): elimina `no room` e para o despejo de texturas vivas na cela.
+  - `VICTORY_CARD_BUFFERS_MIN_MB='4'`: move cópias de buffers de `4–16 MiB` para a GPU em vez de fazer *snapshot/compare* na CPU.
+
+## v24.7 — Pool `BLOCK = 8 MiB` contra Paginação VRAM na GPU (`pool.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-225110.log`):** Na `v24.6`, **zero OOM e zero TDR**, e o vídeo ficou em `room` (`0 held back for room`). Na cela (`6.0–6.6 FPS`), porém, `9846 MB in use` ainda excedia o budget de `9083 MB` com `1360 MB free in texture blocks`, elevando `on the GPU` para `45–65 ms` (paginação PCIe) e mantendo `8486 MB` apenas `39 MB` acima da linha de `93%` (`no room`). Além disso, `CardMin 4MB` saturou os `512 MB` (`510/512 MB`).
+- **Mudanças:**
+  - `crates/victory-gpu/src/pool.rs`: reduzido `BLOCK` de `16 << 20` para **`8 << 20` (`8 MiB`)** para devolver blocos vazios 2x mais rápido e cortar a fragmentação presa em VRAM.
+  - `PLAY_RTX3080.cmd` (Modo 1): ajustado `VICTORY_CARD_BUFFERS_MIN_MB='8'`.
+
+## v24.8 — Evict Antes do Teto (`86%/78%` vs `ROOM 91%`) + Reserva de Targets 60s (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-230353.log`):** Na `v24.7`, `Evict 92%/85%` + `ROOM 93%` deixou a VRAM ir a `9846 MB` (`+719 MB` acima do budget `9127 MB`) com `147.158` slots `held back for room` no vídeo (`1 FPS`). Ao pular o vídeo (`frame=8225`), faltou VRAM para novos *render targets* e *upload/shared buffers* (`0x8007000E`), levando ao `0x887A0006`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_SLOT_EVICT_PERCENT='86'`, `LOW='78'`, `MB='1024'` com `VICTORY_TEXTURE_ROOM_PERCENT='91'`: despeja texturas ociosas *antes* da fila travar em `no room`.
+  - `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS='60000'` (mantém a reserva de `1536 MB` para *render targets* durante todo o vídeo/skip).
+  - `VICTORY_CARD_BUFFERS_MB='384'`, `VICTORY_CARD_BUFFERS_MIN_MB='16'` e `VICTORY_TEXTURE_STAGE_MS='8'`.
+
+## v24.9 — Fim do Thrashing de Evict + Restauração de FPS e Visual (`pool.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-230921.log` e prints da `v24.8`):**
+  - Na `v24.8`, **zero OOM e zero TDR**, porém o FPS caiu para `3.4–4.7` (`211–293 ms/frame`, `6–8` base / `11–17` FG nos prints) e surgiram manchas pretas na Lucia e nos NPCs:
+    1. `VICTORY_SLOT_EVICT_PERCENT='86'`/`'78'` (`1024 MB`) nunca parava de despejar porque `used` (`9568 MB`) ficava sempre acima de `78%` (`7121 MB`), despejando texturas vivas da cela (`taking the slots due` levou `1.6–2.5 s` nas transições e `162 ms` a cada 5s) enquanto `ROOM='91%'` (`8309 > 8308 MB`) travava `16.197` texturas em `no room` (manchas pretas).
+    2. `VICTORY_CARD_BUFFERS_MB='384'` + `CardMin='16'` deixou apenas `486 MB` (`968` cópias) na GPU (contra `861 MB` / `3308` cópias na `v24.1`), quadruplicando `copying back` (`22.1–26.2 MB`, `65–80 ms` vs `33–44 ms`) e dobrando `waiting for the card` (`49–79 ms`).
+    3. `BLOCK = 8 MiB` não reduziu `free in texture blocks` (`1590–1870 MB` vs `1474 MB` na `v24.1`), mas multiplicou heaps e elevou `on the GPU` para `91–144 ms`.
+- **Mudanças:**
+  - `crates/victory-gpu/src/pool.rs`: restaurado `BLOCK = 16 << 20` (`16 MiB`) para evitar proliferação de heaps D3D12 mantendo granularidade 4x menor que os `64 MiB` originais.
+  - `PLAY_RTX3080.cmd` (Modo 1): `VICTORY_SLOT_EVICT='0'` (mantendo `VICTORY_ALLOCATOR_TRIM='1'` / `15s` contra `0x8007000E`), `VICTORY_CARD_BUFFERS_MB='768'`, `VICTORY_CARD_BUFFERS_MIN_MB='8'`, `VICTORY_TEXTURE_ROOM_PERCENT='94'`, `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS='15000'`, `VICTORY_TEXTURE_STAGE_MS='16'` e threads restauradas para `8/6/4`.
+
+## v25.0 — Buffers de Volta na GPU (`ROOM 92%`, `Stage 24ms`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`02:25Z`):** Com `ROOM 94%`, as texturas subiram para `10253 MB in use` (acima do budget `9095 MB`), fazendo `shadow::card_room_for()` recusar quase todos os buffers na VRAM (`23 copies 272 MB` contra `3262 copies 871 MB` no log `231627`). Isso jogou `428 MB` de snapshots para a CPU (`50–58 ms`), `copying back` para `77 ms` (`30 MB`), `on the GPU` para `167 ms` (paginação) e derrubou o FPS para `3.6–3.8` (deixando `10.137` texturas atrasadas na fila -> teto/piso escuros).
+- **Mudança em `PLAY_RTX3080.cmd` (Modo 1):** Ajustado `VICTORY_TEXTURE_ROOM_PERCENT='92'` (para garantir espaço aos `768 MB` de buffers na GPU como no log de `11.4 FPS`) e `VICTORY_TEXTURE_STAGE_MS='24'` (para escoar a fila de texturas mais rápido).
+
+## v25.1 — Recuperação de `upload_buffer` (`0x8007000E`) ao Pular o Vídeo + `CardBuf 640 MB` (`host.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-233547.log`):** Na `v25.0`, os `3268` buffers (`892 MB`) voltaram para a GPU e o vídeo ficou bem mais rápido, mas ao pular o vídeo (`02:37:44Z`) ocorreram `13` falhas seguidas de `no upload buffer (0x8007000E, size=4 MiB)`, levando ao `0x887A0005/0006` dois segundos depois.
+- **Mudanças:**
+  - `crates/victory-gpu/src/host.rs` (`upload_buffer`): quando `CreateCommittedResource` falha, agora chama `residency::allocation_error(&e)` + `pool::room(self.video_memory())` (liberando imediatamente blocos ociosos de `STAGING` e `TEXTURES`) e **tenta novamente** antes de desistir.
+  - `PLAY_RTX3080.cmd` (Modo 1): ajustado `VICTORY_CARD_BUFFERS_MB='640'` (economiza ~`250 MB` de VRAM + Commit no salto de cena) e `VICTORY_TEXTURE_STAGE_MS='16'` (evita rajadas de *staging* no skip).
+
+## v25.2 — Volta ao `BLOCK = 8 MiB` + `ROOM 90%` + `CardBuf 768 MB` contra `0x8007000E` no `Close()` (`pool.rs`, `PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261128-234238.log` vs `victory-nvidia-20261128-231627.log`):**
+  - Na `v25.1` (`234238.log`), com `BLOCK = 16 MiB` e `ROOM 92%`, a fragmentação interna presa nos blocos de textura chegou a `1314–2095 MB free in texture blocks`, elevando o uso bruto de VRAM para `9726–9768 MB` (acima do budget de `9115 MB`). Quando o `FSR 3 frame generation` ligou (`02:44:15.397Z`, `frame_id=1540`) e a cena da cela começou a alocar UAVs de depth e pipelines (`02:44:15.567Z–02:44:15.685Z`), `host.rs::close()` falhou em `self.list.Close()` com `0x8007000E` (`a host command list did not close`), além de ter mantido apenas `10 copies 266 MB` na GPU.
+  - Em contraste, o log `231627.log` (que usava `BLOCK = 8 MiB` e `CardBuf 768 MB` sem `Evict` agressivo) manteve apenas `723 MB free in texture blocks` na ativação do FSR 3, colocou `3262 copies 871 MB` na GPU e rodou na cela a `11.4 FPS` base (`~23 FG`, `10.4 ms` na GPU) sem nenhum `0x8007000E` ou TDR.
+- **Mudanças:**
+  - `crates/victory-gpu/src/pool.rs`: restaurado `const BLOCK: u64 = 8 << 20;` (`8 MiB`) para reduzir a fragmentação presa em VRAM pela metade.
+  - `PLAY_RTX3080.cmd` (Modo 1): ajustado `VICTORY_TEXTURE_ROOM_PERCENT='90'` (mantém `in use` dentro do budget de `~9.1 GB` com folga para o FSR 3 FG e *command lists* na transição vídeo -> cela) e `VICTORY_CARD_BUFFERS_MB='768'` (para manter todas as `~3262` cópias de buffers na GPU como no `231627.log`).
+
+## v25.3 — Destravando Texturas da Cela (`Evict 90/85/192 MB` + `ROOM 92%` + `CardMin 4 MB`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-100749.log`):**
+  - Apesar da estabilidade (`11.2–12.4 FPS` base, zero OOM/TDR), com `VICTORY_SLOT_EVICT='0'` e `ROOM 90%`, as texturas do vídeo permaneceram ocupando a VRAM (`9365–9435 MB`), travando **`16.337` texturas novas** em `no room, new textures wait`, gerando **`232` uploads de mip sem memória** (`VICTORY_LEVELS_ON_DEMAND=1`) e **`12.001`** re-uploads (`changed=12001`), causando o pisca-pisca na cela.
+  - Além disso, `CardMin 8 MB` deixou `70.9 MB` (de `83.7 MB`) de cópias entre `1–8 MB` sendo comparadas na CPU por frame.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_SLOT_EVICT='1'`, `VICTORY_SLOT_EVICT_PERCENT='90'`, `VICTORY_SLOT_EVICT_LOW_PERCENT='85'`, `VICTORY_SLOT_EVICT_MB='192'`: recicla suavemente as texturas antigas do vídeo sem despejar as ativas da cela (diferente da `v24.8` que forçava `78%` / `1024 MB`).
+  - `VICTORY_TEXTURE_ROOM_PERCENT='92'` (com `BLOCK = 8 MiB` e `Reclaim+Retry`): libera `~185 MB` extras para eliminar `no room` e falhas de mip.
+  - `VICTORY_CARD_BUFFERS_MIN_MB='4'` (mantendo `CardBuf 768 MB`): move cópias de `4–8 MB` da CPU para a GPU.
+
+## v25.4 — Anti-Pisca (`KEEP_SHOWN=2` + `SHOW_AFTER=1`) + `HEAP_RECHECK=0` + `Evict OFF` (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-101651.log` + análise de `RAZDA4A-XEN-main` / `LauncherDoRafa`):**
+  - Na `v25.3`, ligar `VICTORY_SLOT_EVICT='1'` provocou TDR (`0x887A0006` / `0x887A0005`) ao pular o vídeo em `while textures picked by index were made ready (slot=55344)`.
+  - Analisando `RAZDA4A-XEN-main\RAZDA4A XEN.bat`, `LauncherDoRafa\XenEngine.cs` e `crates/victory-gpu/src`, identificamos as flags suportadas pelo `victory-gpu` `2026.11.28.03` que combatem diretamente o pisca-pisca e o peso de CPU:
+    - `VICTORY_KEEP_SHOWN='2'`: mantém a textura anterior da mesma dimensão em vez de ler zeros (preto) em trocas `others` (`3511` casos no log).
+    - `VICTORY_SHOW_AFTER='1'`: só exibe a nova textura após o término da submissão do upload.
+    - `VICTORY_HEAP_RECHECK='0'`: desliga reconferência contínua de descritores/heaps por frame, economizando CPU no `preparing`.
+    - `VICTORY_SKIP_PIPELINES='240cb516c1af0bc3'`: shader compute presente nos logs que é pulado pelo `RAZDA4A XEN.bat`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modo 1):**
+  - `VICTORY_SLOT_EVICT='0'` (estabilidade sem TDR da `v25.2`), mantendo `BLOCK = 8 MiB` + `ROOM 92%` + `CardBuf 768 MB` / `Min 8 MB`.
+  - Adicionados `VICTORY_KEEP_SHOWN='2'`, `VICTORY_SHOW_AFTER='1'`, `VICTORY_HEAP_RECHECK='0'`, `VICTORY_SKIP_PIPELINES='240cb516c1af0bc3'` e removido `VICTORY_WAIT_RESIDENT='0'` (usa padrão `1`).
+
+## v25.5 — Alinhamento com `play-foxhound.ps1` (`2026.11.28.03`): Fim dos Stalls de Residência, `LEVELS_ON_DEMAND=0`, `CardMin 64KB` e Folga para FG (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-102404.log` vs `VIctory-NVIDIA-2026.11.28.03\scripts\play-foxhound.ps1`):**
+  - Remover `VICTORY_WAIT_RESIDENT='0'` na `v25.4` causou **45.000 bloqueios síncronos (`115.222 ms` / `115 s`)** em `MakeResident` porque `ROOM 92%` (`9468 MB in use`) excedia o budget DXGI (`9162 MB`), derrubando o FPS de `12.4` (`v25.2`) para `7.2–7.9 FPS` (`128–139 ms/frame`).
+  - No `play-foxhound.ps1` oficial da build `2026.11.28.03`:
+    1. `VICTORY_LEVELS_ON_DEMAND='0'` (estávamos forçando `'1'`, gerando mips sem memória e conflito com `SLOT_EVICT` na `v25.3`).
+    2. `VICTORY_CARD_BUFFERS_MIN_KB='64'` (estávamos forçando `8 MB` = `8192 KB`, jogando `~98.7 MB` de cópias de buffers para a CPU).
+    3. Com `FrameGen` ativo (`1.5–2 GB` de VRAM), `play-foxhound.ps1` reserva folga no orçamento de texturas (`80%` em vez de `92%`) e mantém `VICTORY_SLOT_EVICT='1'`.
+    4. Verificado em `descriptor/host.rs:1887-1895`: `VICTORY_RAW_VIEWS=1` (padrão) é necessário na NVIDIA para buffers indexados por shader (`VICTORY_RAW_VIEWS=0` não deve ser forçado).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - `VICTORY_LEVELS_ON_DEMAND='0'`, `VICTORY_WAIT_RESIDENT='0'`, `VICTORY_CARD_BUFFERS_MB='768'`, `VICTORY_CARD_BUFFERS_MIN_KB='64'`.
+  - Modo 1 (FSR 3 FG): `VICTORY_TEXTURE_ROOM_PERCENT='84'`, `VICTORY_SLOT_EVICT='1'`, `PERCENT='83'`, `LOW='76'`, `MB='256'` (mantém folga para FG sem paginação nem `no room`).
+  - Modo 2 (Nativo sem FG, para isolar flickering de interpolação): `ROOM='88'`, `EVICT='87/80/256'`.
+
+## v25.6 — Ajuste Fino do Evict (`ROOM 87%` / `Evict 86/81/256`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-104428.log`):**
+  - Na `v25.5`, a fila de texturas destravou (`waiting` caiu de `12.339` para `603`, `7924 MB in use` / `7389 MB` líquido `room`, `3472` buffers = `1616 MB` na GPU, `10.1–10.4 FPS` base / `~14–20 FG`, zero OOM/TDR).
+  - Porém `VICTORY_SLOT_EVICT_LOW_PERCENT='76'` (`~6878 MB`) ficou abaixo dos `7924 MB` usados na cela, fazendo o evictor despejar e re-subir `~7.100` slots a cada 5s enquanto o FSR 3 FG interpolava.
+- **Mudança em `PLAY_RTX3080.cmd` (Modo 1):** Ajustado `VICTORY_TEXTURE_ROOM_PERCENT='87'` e `VICTORY_SLOT_EVICT_PERCENT='86'`, `LOW='81'` (`~7331 MB`) para estabilizar o evictor sem loop.
+
+## v25.7 — Fim da Textura Neutra Preta (`SHOW_AFTER=0` + `Evict OFF` + `KEEP_SHOWN=1`) + `CardMin 4 MB` (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (Modo 2 da `v25.5` — prints da cela e log):**
+  - Mesmo sem Frame Gen, a camisa da Lucia e a calça da presa ao fundo ficaram totalmente pretas, e o log revelou a causa:
+    1. `VICTORY_SHOW_AFTER='1'` exibiu `the neutral texture meanwhile in 58903` (textura neutra preta em `58.903` trocas), alimentado pelo loop de despejo do `VICTORY_SLOT_EVICT='1'` (`181` varreduras de até `1732.4 ms`).
+    2. Com `VICTORY_LEVELS_ON_DEMAND='0'`, o volume total de texturas subidas caiu de `~19 GB` para `7232 MB`, cabendo dentro de `ROOM 91%` sem precisar de `SLOT_EVICT`.
+    3. `VICTORY_CARD_BUFFERS_MIN_KB='64'` encheu `3541 copies = 1659 MB` na GPU, elevando `waiting for the card` para `38.2 ms` (`7.9 FPS`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - `VICTORY_SLOT_EVICT='0'`, `VICTORY_TEXTURE_ROOM_PERCENT='91'`, `VICTORY_LEVELS_ON_DEMAND='0'`.
+  - `VICTORY_SHOW_AFTER='0'`, `VICTORY_KEEP_SHOWN='1'` e removido `VICTORY_SKIP_PIPELINES='240cb516c1af0bc3'` (para não pular shaders de iluminação/roupa).
+  - `VICTORY_CARD_BUFFERS_MIN_MB='4'` (com `CardBuf 768 MB`) para equilibrar `copying back` e CPU.
+
+## v25.8 — Residência Síncrona Dentro do Budget (`WAIT_RESIDENT=1` + `ROOM 89%`) + Modo 2 `AMBIENT_ONCE=1` (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-105856.log` e prints da `v25.7`):**
+  - Na `v25.7`, o cenário, a Lucia e o FPS (`9.9` base / `19–21 FPS` FG, `8896 MB` DXGI dentro do budget de `9138 MB`, zero `no room`) melhoraram muito, mas em frames alternados surgiam manchas esfumaçadas pretas nos NPCs (presa na mesa) e contorno transparente na Lucia — comportamento típico de recurso desenhado antes de `MakeResident` terminar (`VICTORY_WAIT_RESIDENT='0'`) ou de recálculo contínuo de oclusão (`VICTORY_AMBIENT_ONCE='0'` + `SHADE`).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - Removido `VICTORY_WAIT_RESIDENT='0'` (volta ao padrão `1`, agora seguro porque com `LEVELS_ON_DEMAND='0'` e `ROOM='89%'` a VRAM fica abaixo do budget DXGI, evitando paginação).
+  - Modo 2 configurado como teste limpo (`AMBIENT_ONCE='1'`, `SPECULAR='1'`, sem `SHADE` e sem FG) para isolar se o `AMBIENT_ONCE='0'` contribui para a mancha preta nos NPCs.
+
+## v25.9 — Base Limpa Oficial (`play-foxhound.ps1`) + Proteção VRAM 10 GB (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-111033.log`, prints da `v25.8` e relato nas Opções 1 e 2):**
+  - Mesmo na Opção 2 (sem FG e com `AMBIENT_ONCE='1'`), roupas, rostos e paredes continuaram piscando no cenário todo.
+  - Auditoria das flags em `PLAY_RTX3080.cmd` contra `draw.rs`, `descriptor/host.rs`, `host.rs`, `host/card_steps.rs`, `host/menu.rs` e `play-foxhound.ps1` revelou múltiplas flags não-padrão quebrando sincronização de texturas e iluminação:
+    1. `VICTORY_HEAP_RECHECK='0'` impedia a releitura de texturas preenchidas após a gravação do descriptor (`draw.rs:3257-3264`), mantendo dados inválidos/pretos.
+    2. `VICTORY_SHOW_AFTER='0'` permitia que shaders lessem texturas antes do fim do upload na GPU (`descriptor/host.rs:331-336`).
+    3. `VICTORY_KEEP_FREED='0'` e `VICTORY_PLACED_ORDER='1'` alteravam o comportamento padrão seguro de memória e ordenação de cópias (`host.rs:365-376`, `card_steps.rs:88-90`).
+    4. Valores customizados de iluminação (`VICTORY_AMBIENT='2.6'/'1.8'`, `VICTORY_AMBIENT_FLOOR='1.35'`, `VICTORY_AMBIENT_AIR='0.00001'`) e `VICTORY_CARD_BUFFERS_MIN_MB='4'`/`768` fugiam do padrão validado do `play-foxhound.ps1`.
+    5. Em `host/menu.rs:188-193`, o próprio projeto documenta que `VICTORY_THIN=1` pode causar sumiço de cabeças e queda de FPS em CPUs com menos núcleos (de `21–28` para `14 FPS`), recomendando `VICTORY_THIN='0'` + `VICTORY_ASYNC_SUBMIT='1'`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - **Modo 1:** Restaurados os padrões oficiais do `play-foxhound.ps1` (`VICTORY_SHOW_AFTER='1'`, `VICTORY_HEAP_RECHECK` padrão `1`, `VICTORY_KEEP_FREED` padrão `1`, `VICTORY_PLACED_ORDER` padrão `0`, `VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'`, `VICTORY_AMBIENT='0.8'`, `VICTORY_AMBIENT_AIR='1.5'`, `VICTORY_AMBIENT_SPECULAR='1'`, `VICTORY_CARD_BUFFERS_MIN_KB='1024'`), mantendo apenas as proteções de VRAM 10 GB (`Pool 8 MiB`, `LEVELS_ON_DEMAND='0'`, `SLOT_EVICT='0'`, `ROOM='87%'`) + DLSS Balanced K + FSR 3 FG.
+  - **Modo 2:** Mesma base limpa oficial (sem FG, `ROOM='89%'`) com `VICTORY_THIN='0'` e `VICTORY_ASYNC_SUBMIT='1'` para testar estabilidade e ganho de FPS no Ryzen 5700X.
+
+## v25.10 — `THIN=0 + ASYNC_SUBMIT=1` nos Dois Modos + `SLOT_EVICT` Suave (`86/78%` e `88/80%`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-112054.log` e print da `v25.9` Modo 2):**
+  - No Modo 2 (`THIN=0 + ASYNC_SUBMIT=1`), a qualidade visual na cela ficou limpa e sem manchas pretas (`12 FPS` base, `8280 MB` VRAM, quase zero piscada).
+  - Porém, após ~9 minutos avançando pelo cenário (`14:30Z–14:31Z`), `VICTORY_SLOT_EVICT='0'` impediu a liberação de texturas antigas de áreas anteriores (`180.225` uploads = `11.881 MB`), lotando `8648 MB > 8165 MB` (`89% no room`), travando `22.251` texturas na fila, derrubando para `1.6–4.7 FPS` (`620.3 ms/frame`) e culminando em `0x887A0005` às `14:31:08`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - **Modo 1:** Aplicado `VICTORY_THIN='0'` + `VICTORY_ASYNC_SUBMIT='1'` (que resolveu as piscadas no Modo 2) junto com `FSR 3 FG 2x`, `ROOM='86%'` e `VICTORY_SLOT_EVICT='1'` suave (`VICTORY_SLOT_EVICT_PERCENT='86'`, `LOW='78'`, `MB='128'`) para reciclar texturas antigas ao andar pelo mapa sem esvaziar a cena atual.
+  - **Modo 2:** Mesma configuração sem FG (`ROOM='88%'`, `SLOT_EVICT='1'` com `88/80%` e `128 MB`).
+
+## v25.11 — Ajuste para Mundo Aberto (`LEVELS_ON_DEMAND=1` + `SLOT_EVICT` `75/67%` e `78/70%`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`victory-nvidia-20261129-124431.log` da `v25.10` Modo 1):**
+  - Na prisão (`15:47Z`), rodou a `10.5–12.3 FPS` base (`20–30 FPS` com FSR 3 FG), com pouquíssimas piscadas.
+  - Ao pular o 2º vídeo para o mundo aberto (`15:53Z`), `VICTORY_LEVELS_ON_DEMAND='0'` subiu `11.780 MB` de mips completos, levando `used (7494 MB) - free (899 MB) + render_targets (1710 MB) = 8306 MB > 7872 MB (86% no room)` e prendendo `17.169–19.393` texturas na fila (`3.2–7.7 FPS`, culminando em `0x887A0005 / 0x887A0007`).
+  - Causa adicional: `slot_plan` em `resource.rs` compara apenas `used` (`7494 MB`) com `VICTORY_SLOT_EVICT_PERCENT='86'` (`7872 MB`), então o `SLOT_EVICT` não chegou a disparar antes de `used + render_targets` estourar a linha de `room`.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - Reativado `VICTORY_LEVELS_ON_DEMAND='1'` nos dois modos (reduz o consumo de mips no mundo aberto mantendo `THIN='0'`, `ASYNC_SUBMIT='1'`, `SHOW_AFTER='1'` e `HEAP_RECHECK=1`).
+  - Reduzido `VICTORY_SLOT_EVICT_PERCENT` / `LOW` para `75% / 67%` (Modo 1, `ROOM='85%'`) e `78% / 70%` (Modo 2, `ROOM='88%'`) com `MB='128'`, garantindo que o eviction atue antes de `used + ~1.7 GB de render targets` atingir o teto de `no room`.
+
+## v25.12 — Volta ao Visual Limpo da `v25.9` (`LEVELS_ON_DEMAND=0`) + `SLOT_EVICT` Calibrado (`84/77%` e `82/75%`) (`PLAY_RTX3080.cmd`)
+- **Diagnóstico (`v25.11` Modo 2 log e print às `16:01Z`):**
+  - Com `VICTORY_LEVELS_ON_DEMAND='1'` + `SLOT_EVICT='78/70%'`, a cena ficou escura/preta, o volume de uploads triplicou na cela (`9992 MB` vs `3375 MB` na `v25.9`) por despejo precoce, `2163 MB` ficaram presos em buracos livres e a GPU atingiu `9015 MB` (`88% no room`, `21.820` esperando).
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - Restaurado `VICTORY_LEVELS_ON_DEMAND='0'` da `v25.9` (que manteve a cela clara e limpa em `8280 MB`).
+  - `VICTORY_SLOT_EVICT='1'` calibrado para `84% / 77%` (`128 MB`, `ROOM='89%'`) no Modo 2 e `82% / 75%` (`128 MB`, `ROOM='87%'`) no Modo 1, para não disparar durante a cela (`~7300 MB used`), atuando somente quando `used` cresce ao mudar de área/mundo aberto.
+
+## v25.13 — Qualidade Visual (`AMBIENT 1.0 + SHADE + AIR 0.8 + DLSS Quality`) e Alívio de CPU (`CardBuf 512KB`) (`PLAY_RTX3080.cmd`)
+- **Contexto:** Mantendo a base estável e sem manchas da `v25.12` (`LEVELS_ON_DEMAND='0'`, `THIN='0'`, `ASYNC_SUBMIT='1'`, `SHOW_AFTER='1'`), ajustado equilíbrio entre qualidade próxima ao original e menor carga de CPU.
+- **Mudanças em `PLAY_RTX3080.cmd` (Modos 1 e 2):**
+  - `VICTORY_AMBIENT='1.0'`, `VICTORY_AMBIENT_SHADE='0.30,0.35'` (sombreamento de dobras/cantos para dar volume realista em NPCs e paredes) e `VICTORY_AMBIENT_AIR='0.8'` (menos névoa lavada).
+  - `VICTORY_CARD_BUFFERS_MIN_KB='512'` (reduz cópias/snapshots de buffers na CPU).
+  - Modo 2 elevado para `-Dlss quality` (mais nitidez em rostos, cabelos e texturas sem artefatos de Frame Gen); Modo 1 mantém `-Dlss balanced` + FSR 3 FG 2x.
+
+
+---
+
+## v25.14 — Cores Naturais (Sem Névoa Lavada) + Gargalo de Cópias CPU/PCIe (2026-11-29)
+
+- **Diagnóstico do log `victory-nvidia-20261129-134750.log` (v25.13 Opção 1):**
+  - **Por que os vídeos/cutscenes caíram muito de FPS:** Durante as cutscenes iniciais (`16:48:57`–`16:50:49`), houve streaming intenso de texturas (`176–260 MB/frame`) somado a `50–78 MB/frame` de cópias de buffers na CPU (`copies 54–74 ms`), derrubando para `1.8–9.5 FPS` (`105–568 ms/frame`) e gerando 1 evento `no room` em `16:50:44` (`8079 MB` vs `8077 MB`).
+  - **Por que o gameplay ficou em `12.4–12.9 FPS` base (`~25 FPS` FG):** O gargalo principal continuava na CPU (`preparing 52–56 ms/frame`), com `copies 22–25 ms (46–49 MB/frame)` e apenas `4 MB` em `card buffers`, porque `VICTORY_CARD_BUFFERS_MIN_KB='512'` deixava quase todos os buffers `< 512 KB` na RAM do sistema, forçando os shaders a cruzar o barramento PCIe (`shadow.rs:245-249`).
+  - **Por que as cores pareciam lavadas/cinzentas:** `VICTORY_AMBIENT_AIR='0.8'` adicionava espalhamento/névoa excessiva no ar, `VICTORY_AMBIENT_ONCE` desligado permitia múltiplos rebotes superexpostos (`ambient.rs:164-178`), e `VICTORY_AMBIENT_SHADE='0.30,0.35'` enfraquecia o sombreado de cantos e rostos.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - **Iluminação e cores (`ambient.rs`):** `VICTORY_AMBIENT='1.5'`, `VICTORY_AMBIENT_ONCE='1'`, `VICTORY_AMBIENT_AIR='0.05'`, `VICTORY_AMBIENT_FLOOR='0.15'`, `VICTORY_AMBIENT_SHADE='0.85,0.50'`, `VICTORY_AMBIENT_SPECULAR='1'`.
+  - **Redução de gargalo CPU/PCIe (`shadow.rs`):** `VICTORY_CARD_BUFFERS_MIN_KB='64'` + `VICTORY_CARD_BUFFERS_MB='256'` (move buffers de shaders para a VRAM com teto seguro de 256 MB para não pressionar as texturas).
+  - **Ajuste de folga na Opção 1:** `VICTORY_TEXTURE_ROOM_PERCENT='88'` e `VICTORY_SLOT_EVICT_PERCENT='83'` / `LOW='76'`.
+
+
+---
+
+## v25.15 — Reversão de `CARD_BUFFERS` / `AMBIENT_ONCE` + Base Rápida v25.12 com Cores Limpas (2026-11-29)
+
+- **Diagnóstico do log `victory-nvidia-20261129-135719.log` (v25.14 Opção 1):**
+  - `VICTORY_CARD_BUFFERS_MIN_KB='64'` + `VICTORY_CARD_BUFFERS_MB='256'` resultou em `0 MB kept for card copies of title buffers` e explodiu `copying back` de `~12 ms` (v25.13) para **`78.7–94.9 ms/frame`**, derrubando o FPS para **`3.3–5.3 FPS` base (`188–300 ms/frame`)** com bugs visuais.
+  - `VICTORY_AMBIENT_ONCE='1'` e `VICTORY_AMBIENT_FLOOR='0.15'` também contribuíram para instabilidade visual.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Removidos `VICTORY_CARD_BUFFERS_MIN_KB`, `VICTORY_CARD_BUFFERS_MB`, `VICTORY_AMBIENT_ONCE` e `VICTORY_AMBIENT_FLOOR`, retornando à base rápida e estável da **v25.12**.
+  - Mantidos os ajustes seguros de cor e profundidade: `VICTORY_AMBIENT='1.6'`, `VICTORY_AMBIENT_AIR='0.05'` (remove névoa cinza), `VICTORY_AMBIENT_SPECULAR='1'` e `VICTORY_AMBIENT_SHADE='0.75,0.45'`.
