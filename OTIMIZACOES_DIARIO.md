@@ -547,3 +547,18 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - Adicionado **`-Preload`** para pré-compilar shaders/pipelines antes de subir toda a memória do jogo.
   - Reduzido **`VICTORY_PIPELINE_WORKERS='2'`** (metade do pico de memória de compilação em 16 GB RAM).
   - Calibrado `VICTORY_TEXTURE_ROOM_PERCENT='80'` + `SLOT_EVICT='78/71%'` no **Modo 1 (com FG)** e `ROOM='86%'` + `SLOT_EVICT='82/75%'` no **Modo 2 (sem FG)**.
+
+
+---
+
+## v26.2 — `INDIRECT_MERGE=1` + `GPU_DETILE=1` + `PIPELINE_WORKERS=1` para Reduzir Picos de 500 ms (2026-11-29)
+
+- **Diagnóstico do log da v26.1 (`18:09:21–18:09:33`, cena do barco no mundo aberto):**
+  - **Resultado excelente:** Visual limpo e cores naturais, zero flickering, `7249 MB` de VRAM (`6507 MB` no log vs limite `7427 MB`), `13 FPS` base / `27 FPS` FG no título da janela, com mediana de **`56.2–61.0 ms/frame`** (`16.4–17.8 FPS` base / `~33–35 FPS` FG) e GPU em apenas `44%`.
+  - **Gargalos restantes:**
+    1. `VICTORY_INDIRECT_MERGE` estava desligado (`now off`), deixando `3.657` execuções indiretas/frame separadas na CPU.
+    2. `VICTORY_GPU_DETILE` estava `0` (detiling rodando na CPU em vez da GPU ociosa).
+    3. `memguard` segurou compilações com `free_commit_mb=412` (`0x8007000e` em 81 mesh pipelines) gerando picos `p95` de `505–544 ms` que derrubavam a média para `9.4–13 FPS`.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Ativado **`VICTORY_INDIRECT_MERGE='1'`** e **`VICTORY_GPU_DETILE='1'`** para aliviar a CPU e usar a GPU (que estava em `44%`).
+  - Reduzido **`VICTORY_PIPELINE_WORKERS='1'`** durante o jogo (já que `-Preload` aquece os shaders antes) para reduzir a pressão no Commit Memory em 16 GB RAM.
