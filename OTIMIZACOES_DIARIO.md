@@ -534,3 +534,16 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - Se houver perda de geometria/FPS ligada ao `THIN=1`: adicionar `VICTORY_THIN='0'` no `-More @{...}` de [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd).
   - Se `copying back` subir muito no log: testar `VICTORY_CARD_BUFFERS_MIN_KB='1024'` ou `'0'` no `-More @{...}`.
   - Se houver artefatos de Frame Gen no Modo 1 em cenas de baixo FPS base: usar o **Modo 2** (`DLSS Quality K`, sem FG).
+
+
+---
+
+## v26.1 — Correção da Tela Preta (`0x8007000E` E_OUTOFMEMORY nos Pipelines) (2026-11-29)
+
+- **Diagnóstico do log `victory-nvidia-20261129-143334.log` (v26.0 Opção 1):**
+  - Tela preta apenas com áudio causada por falha em cascata na criação de pipelines (`WARN victory_gpu::pipeline::refused: host pipeline failed ... hr=0x8007000e error=Recursos de memória insuficientes`), derrubando `678 draws + 1615 indirect` enquanto tentava compilar `2973` pipelines em paralelo com o jogo em 16 GB RAM (`0.1 fps`, `7896.0 ms/frame`).
+  - Além disso, o novo `scripts/play-foxhound.ps1` recomenda `VICTORY_TEXTURE_ROOM_PERCENT='80'` quando Frame Generation está ativo (pois FG consome 1.5–2 GB de VRAM) e `86%` quando desligado.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Adicionado **`-Preload`** para pré-compilar shaders/pipelines antes de subir toda a memória do jogo.
+  - Reduzido **`VICTORY_PIPELINE_WORKERS='2'`** (metade do pico de memória de compilação em 16 GB RAM).
+  - Calibrado `VICTORY_TEXTURE_ROOM_PERCENT='80'` + `SLOT_EVICT='78/71%'` no **Modo 1 (com FG)** e `ROOM='86%'` + `SLOT_EVICT='82/75%'` no **Modo 2 (sem FG)**.
