@@ -562,3 +562,15 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
 - **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
   - Ativado **`VICTORY_INDIRECT_MERGE='1'`** e **`VICTORY_GPU_DETILE='1'`** para aliviar a CPU e usar a GPU (que estava em `44%`).
   - Reduzido **`VICTORY_PIPELINE_WORKERS='1'`** durante o jogo (já que `-Preload` aquece os shaders antes) para reduzir a pressão no Commit Memory em 16 GB RAM.
+
+
+---
+
+## v26.3 — Restauração de `PIPELINE_WORKERS=2` (Fim da Trava Constante de 500 ms) + Manutenção de `GPU_DETILE=1` (2026-11-29)
+
+- **Diagnóstico do log da v26.2 (`18:23:39–18:23:52`):**
+  - `VICTORY_GPU_DETILE='1'` funcionou bem (`texture refreshes` caiu para `6.6–10.7 ms` em vários intervalos).
+  - Porém, reduzir `VICTORY_PIPELINE_WORKERS` para `'1'` fez a compilação de novos shaders/pipelines atrasar, disparando `draws dropped for pipelines not made yet` com espera de `500 ms` (`median 451–523 ms`, `3.3–5.9 fps`).
+  - `procmem` mostrou `33097 MB committed` e `297–433 MB` livres no PC, causando `160` falhas `0x8007000e` em mesh pipelines por limite de Commit Memory do Windows em 16 GB RAM.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Restaurado **`VICTORY_PIPELINE_WORKERS='2'`** (que deu `56–61 ms` median na v26.1), mantendo **`VICTORY_GPU_DETILE='1'`** e **`VICTORY_INDIRECT_MERGE='1'`**.
