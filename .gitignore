@@ -98,3 +98,4 @@ Thumbs.db
 /bindings.ini
 /game_dir.txt
 /pack/
+*.bak*

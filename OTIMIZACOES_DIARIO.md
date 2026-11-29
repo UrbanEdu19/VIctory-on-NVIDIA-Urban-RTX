@@ -506,3 +506,31 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
 - **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
   - Removidos `VICTORY_CARD_BUFFERS_MIN_KB`, `VICTORY_CARD_BUFFERS_MB`, `VICTORY_AMBIENT_ONCE` e `VICTORY_AMBIENT_FLOOR`, retornando à base rápida e estável da **v25.12**.
   - Mantidos os ajustes seguros de cor e profundidade: `VICTORY_AMBIENT='1.6'`, `VICTORY_AMBIENT_AIR='0.05'` (remove névoa cinza), `VICTORY_AMBIENT_SPECULAR='1'` e `VICTORY_AMBIENT_SHADE='0.75,0.45'`.
+
+
+---
+
+## v26.0 — Migração para Base Nova `VIctory-NVIDIA-main` + Compilação Release + Calibração RTX 3080 (2026-11-29)
+
+- **Ponto de restauração (se precisar voltar atrás):**
+  - Tag Git local: `v25.15-base-antiga` (`git checkout v25.15-base-antiga`).
+  - Binário anterior salvo localmente como: `victory.exe.bak-v25` (ignorado no Git por `*.bak*`).
+
+- **O que já estava na v25.15 (mantido/adaptado):**
+  - Calibração de cores naturais sem névoa lavada: `VICTORY_AMBIENT='1.6'`, `VICTORY_AMBIENT_AIR='0.05'`, `VICTORY_AMBIENT_SPECULAR='1'`, `VICTORY_AMBIENT_SHADE='0.75,0.45'`.
+  - Proteção de VRAM para RTX 3080 (10 GB) no mundo aberto: `VICTORY_LEVELS_ON_DEMAND='0'`, `VICTORY_ALLOCATOR_TRIM='1'`, `VICTORY_ALLOCATOR_TRIM_S='15'`, `VICTORY_SLOT_EVICT='1'` (`82/75%` Modo 1, `84/77%` Modo 2, `128 MB`), `VICTORY_TEXTURE_ROOM_PERCENT` (`87%` Modo 1, `89%` Modo 2), `VICTORY_DLSS_PRESET='k'`.
+
+- **O que entrou da base nova `VIctory-NVIDIA-main` (compilado em `victory.exe` release via `cargo 1.95.0`):**
+  - **Motor gráfico e shader compiler atualizados:** `gpudetile.rs` (detiling na GPU), `host/uav_pool.rs`, `host/pacing.rs`, `host/recycle.rs`, `host/lazy.rs`, `fold.rs` / `lds.rs` / `cost.rs`, `fidelityfx/pc.rs`, `Play-MyRig.cmd` / `scripts/play-rig.ps1`.
+  - **Flags novas ativadas pelo novo `scripts/play-foxhound.ps1`:**
+    - `VICTORY_POOL_SMALL='1'` — texturas `<= 64 KiB` alinhadas em `4 KiB` (~800 MB menos VRAM + ganho expressivo de FPS).
+    - `VICTORY_SOFT_VIEWS='copies'` — elimina travamentos em cortes de cena/cutscenes de vídeo.
+    - `VICTORY_WC_NO_BACK='1'` + `VICTORY_WC_NO_BACK_MIN_KB='1024'` — evita copiar de volta buffers write-combined grandes (~`-5 ms/frame`).
+    - `VICTORY_EARLY_DEPTH='1'` — preserva *early depth test* do console nos pixel shaders.
+    - `VICTORY_TEXSPK_PASS_MS='8'`, `VICTORY_PASSES_HOT='1'`, `VICTORY_HELPER_PRIORITY='1'`, `VICTORY_PRELUDE_UPLOADS='1'`, `VICTORY_SHOW_NEW_LATER='1'`, `VICTORY_TABLED_REREAD='1'`, `VICTORY_QUEUE_HOST_TEXTURES='0'`.
+    - `VICTORY_THIN='1'`, `VICTORY_JOIN_PARTS='8'`, `VICTORY_RELAY_COPY='1'`, `VICTORY_WIDE_BACK='1'`, `VICTORY_CARD_STEPS='2'`, `VICTORY_CARD_BUFFERS_MIN_KB='64'`.
+
+- **Guia rápido de diagnóstico caso algo dê problema nos testes da v26.0:**
+  - Se houver perda de geometria/FPS ligada ao `THIN=1`: adicionar `VICTORY_THIN='0'` no `-More @{...}` de [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd).
+  - Se `copying back` subir muito no log: testar `VICTORY_CARD_BUFFERS_MIN_KB='1024'` ou `'0'` no `-More @{...}`.
+  - Se houver artefatos de Frame Gen no Modo 1 em cenas de baixo FPS base: usar o **Modo 2** (`DLSS Quality K`, sem FG).
