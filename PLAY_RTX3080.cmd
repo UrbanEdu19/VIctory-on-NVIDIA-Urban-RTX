@@ -2,6 +2,10 @@
 setlocal
 set "PS1=%~dp0scripts\play-foxhound.ps1"
 set "GAME=%~dp0game_scarlett_master.exe"
+if not exist "%GAME%" if exist "%~dp0..\game_scarlett_master.exe" set "GAME=%~dp0..\game_scarlett_master.exe"
+if not exist "%GAME%" if exist "%~dp0game_dir.txt" (
+    for /f "usebackq delims=" %%D in ("%~dp0game_dir.txt") do if exist "%%~D\game_scarlett_master.exe" set "GAME=%%~D\game_scarlett_master.exe"
+)
 set "PSH=powershell"
 where pwsh >nul 2>nul && set "PSH=pwsh"
 
