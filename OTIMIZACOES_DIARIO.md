@@ -647,3 +647,14 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - **`VICTORY_TEXTURE_CATCHUP='1'`**: ativa o modo de recuperação `3x` quando há fila acumulada (`>= 1024` texturas pendentes) e folga de VRAM.
   - **`VICTORY_TEXSPK_PASS_MS='24'`** (era `8`) e **`VICTORY_TEXTURE_STAGE_MS='120'`** (era `32`): triplica o orçamento de tempo por frame para subir texturas de rosto/pele/roupa rapidamente em cutscenes sem impactar o FPS quando a fila está zerada.
   - **Nota sobre personagens que somem na 1ª execução de uma cutscene:** quando uma cutscene roda pela primeira vez, shaders/pipelines inéditos ainda são compilados em segundo plano (`draws dropped for pipelines not made yet`), ficando salvos no `pipeline library` (`VICTORY_PIPELINE_BOOK=1`) para as próximas execuções.
+
+
+---
+
+## v26.9 — Restauração de `COMPUTE_WAIT_MS` Padrão + Diagnóstico de Limitação em Cutscenes (2026-11-30)
+
+- **Diagnóstico do log das cutscenes (`17:33:51–17:34:02`):**
+  - Nas cutscenes, o processo atingiu `21284 MB private` (`3690 MB` residentes em RAM física, `289–550 MB` livres, `pressured=true`) e `6020–6711 MB` em memória compartilhada, causando paginação intensa e derrubando para `1.9–4.6 FPS` (`VICTORY_THIN` em `1416–2125 ms`).
+  - Por `pressured=true` estar ativo em 16 GB de RAM, `catchup_active` (`!pressured`) não pôde triplicar o orçamento, e **`2936` texturas deram `memory not there`**, mantendo `VICTORY_SHOW_AFTER=1` com texturas neutras (boneco liso sem face) durante as trocas rápidas de câmera. (Desligar `VICTORY_SHOW_AFTER=0` não é seguro pois causa *page fault* / *device lost* documentado em `descriptor/host.rs`).
+- **Mudança aplicada em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Removido `VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'` (restaurado padrão `3000 ms`) para evitar que *compute pipelines* novos durante cutscenes sejam abortados/dropados antes de terminar a compilação.
