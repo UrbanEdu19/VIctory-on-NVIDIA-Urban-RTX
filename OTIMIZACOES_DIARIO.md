@@ -632,3 +632,18 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - **Rollback completo do código-fonte do emulador** (`crates/`, `apps/`, `xtask/`, `scripts/play-foxhound.ps1`, `Cargo.toml`, `Cargo.lock`, `docs/`) para a tag estável **`v26.4-antes-update-30nov`** (última base comprovada rodando gameplay sem tela preta e sem `0x80070057`).
   - **Mantidas** todas as melhorias de launcher/compatibilidade em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd): detecção automática de VRAM (`10 GB` vs `12–16 GB+`), detecção automática de RAM (`16 GB` vs `24 GB+`), `VICTORY_COMPILE_MEMORY='0'`, `VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'`, `bindings.ini` e detecção automática de `game_dir.txt`.
   - **Recompilado** `victory.exe` (`cargo build --release --locked`) e atualizado na raiz e em `target\release\victory.exe`.
+
+
+---
+
+## v26.8 — Melhoria de Cutscenes: Redução de Bonecos Lisos/Sem Face (`CATCHUP=1` + `TEXSPK_PASS_MS=24` + `TEXTURE_STAGE_MS=120`) (2026-11-30)
+
+- **Diagnóstico do log da v26.7 (`victory-nvidia-20261130-141447.log`, `17:24:02–17:24:14`):**
+  - **Jogabilidade:** `16 FPS` base / `31 FPS` Frame Gen, `51.5–59.3 ms` median, `5919 MB` VRAM em uso, zero crashes.
+  - **Causa do sintoma nas cutscenes ("boneco liso sem face"):**
+    1. `play-foxhound.ps1` definia `VICTORY_TEXTURE_CATCHUP='0'` e `VICTORY_TEXSPK_PASS_MS='8'`, e o launcher usava `VICTORY_TEXTURE_STAGE_MS='32'`.
+    2. Em trocas rápidas de câmera nas cutscenes, `171` passes de textura foram interrompidos pelo teto de tempo (`171 stopped at their time`), acumulando **`2288` texturas atrasadas (`due`)** com até **`28.2–86 frames` de atraso** (`oldest 11679 frames ago`) e exibindo a **textura neutra/lisa em `329.835` ocorrências** (`the neutral texture meanwhile in 329835`), mesmo havendo `1191 MB` livres abaixo da linha de `80%` de VRAM.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd) (Modos 1, 2 e 3):**
+  - **`VICTORY_TEXTURE_CATCHUP='1'`**: ativa o modo de recuperação `3x` quando há fila acumulada (`>= 1024` texturas pendentes) e folga de VRAM.
+  - **`VICTORY_TEXSPK_PASS_MS='24'`** (era `8`) e **`VICTORY_TEXTURE_STAGE_MS='120'`** (era `32`): triplica o orçamento de tempo por frame para subir texturas de rosto/pele/roupa rapidamente em cutscenes sem impactar o FPS quando a fila está zerada.
+  - **Nota sobre personagens que somem na 1ª execução de uma cutscene:** quando uma cutscene roda pela primeira vez, shaders/pipelines inéditos ainda são compilados em segundo plano (`draws dropped for pipelines not made yet`), ficando salvos no `pipeline library` (`VICTORY_PIPELINE_BOOK=1`) para as próximas execuções.
