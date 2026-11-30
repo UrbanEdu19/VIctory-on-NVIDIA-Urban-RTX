@@ -51,7 +51,7 @@ if %VRAM_MB% GEQ 11776 (
 
 echo ============================================================================
 echo   GTA VI - Configuracao Otimizada Serie RTX 30 (10 GB a 16 GB+ VRAM)
-echo   VIctory-NVIDIA Base Nova (v26.4 - Auto VRAM + Cores Naturais)
+echo   VIctory-NVIDIA Base Nova (v26.5 - Auto VRAM + Cores Naturais)
 echo   GPU: %GPU_NAME% (%VRAM_MB% MB) ^| RAM: %RAM_GB% GB
 echo   Perfil Ativo: %VRAM_TIER% ^| Workers: %WORKERS%
 echo ============================================================================

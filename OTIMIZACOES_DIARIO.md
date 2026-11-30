@@ -587,3 +587,19 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
     - **Perfil `12 GB – 16 GB+` (`>= 11776 MB`):** libera `ROOM 86%` (`Evict 86/80%`, `256 MB`) no Modo 1, `ROOM 91%` (`Evict 89/83%`, `256 MB`) no Modo 2 e `ROOM 90%` (`Evict 88/82%`, `256 MB`) no Modo 3 (`Series X 1080to1440`).
   - Detecção automática de RAM do sistema: `WORKERS=2` para `<= 16 GB` RAM e `WORKERS=4` para `>= 24 GB` RAM.
   - Modo 3 (`Series X 1080to1440`) atualizado para a base nova (`-Preload`, `GPU_DETILE=1`, `INDIRECT_MERGE=1`, `LEVELS_ON_DEMAND=0`, cores naturais).
+
+
+---
+
+## v26.5 — Atualização `VIctory-NVIDIA-main` (30/11): `fileback.rs`, `mimalloc`, DirectStorage Nativo, BCPack BC1–BC7 e RayQuery/HWRT (2026-11-30)
+
+- **Ponto de restauração:**
+  - Tag Git local: `v26.4-antes-update-30nov`.
+  - Binário anterior salvo localmente como: `victory.exe.bak-v26.4`.
+
+- **Principais melhorias integradas do `VIctory-NVIDIA-main` (compilado em `victory.exe` release em 5m 11s):**
+  - **Alívio de Commit Memory em 16 GB RAM (`crates/victory-gpu/src/fileback.rs` + `mimalloc`):** lados de CPU opcionais de buffers GPU de 2 lados podem ser respaldados por arquivo temporário mapeado, reduzindo vários GiB de *private commit* (ajudando contra `0x8007000E`), além do novo alocador `mimalloc v0.1.52`.
+  - **BCPack BC1–BC7 corrigido (`bcpack_bc2_tables.rs` + `bcpack_goldens/`):** tabelas BC2 e suíte de referência BC1–BC7 para evitar texturas corrompidas.
+  - **DirectStorage nativo (`crates/victory-hle/src/modules/dstorage/native_dstorage.rs`).**
+  - **Base de Hardware Ray Tracing / RayQuery (`hwrt.rs`, `rayquery.rs`, `xboxbvh.rs`)** e otimizações gerais no tradutor de shaders (`fold.rs`, `lds.rs`, `cube_array.rs`, `trips.rs`), `ambient.rs`, `draw.rs`, `gpudetile.rs`, `memguard.rs` e `streamline.rs`.
+- **Launcher [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):** mantida a detecção automática de VRAM (`10 GB` vs `12–16 GB+`) e RAM (`16 GB` vs `24 GB+`) da v26.4, atualizada para `v26.5`.

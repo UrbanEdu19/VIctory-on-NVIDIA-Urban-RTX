@@ -1,4 +1,4 @@
-# VIctory on NVIDIA — Urban RTX Edition (v26.3)
+# VIctory on NVIDIA — Urban RTX Edition (v26.5)
 
 Fork/edição otimizada baseada no projeto original **VIctory on NVIDIA** (baseado no **VIctory**), com foco em **estabilidade de VRAM (zero crashes no mundo aberto)**, **fim de flickering/manchas pretas**, **cores naturais sem névoa lavada** e **otimização para placas NVIDIA RTX 3080 (10 GB VRAM) / Ryzen 7 5700X**.
 
