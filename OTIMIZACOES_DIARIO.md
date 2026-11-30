@@ -715,3 +715,29 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   3. **Protecao do Mouse / Input:**
      - Confirmado **VICTORY_NATIVE_MOUSE='1'** no launcher.
      - Documentada a tecla **[F9]**, que permite soltar e alternar o mouse em tempo real sem precisar remover o cabo USB.
+
+
+---
+
+## v27.3 — Resolucao do Gargalo de 100% de RAM e Despejo de Buffers para a VRAM (2026-11-30)
+
+- **Diagnostico Profundo (Log de Execucao 19:07:53 - 19:08:14):**
+  - **Uso de GPU Baixo (40% a 60%):** O frame time mediano estava em **108–150 ms/frame** (7–10 FPS na cena da praia), mas a GPU demorava apenas **6.6 ms** por quadro (capacidade real de 150 FPS!). A GPU ficava 85% do tempo ociosa esperando a CPU transferir comandos e lidar com *hard page faults* do Windows.
+  - **Saturacao Total de RAM (15.857 MB / 16 GB e 37.5 GB Commit):**
+    1. O emulador acumulou **4.903 MB (4.9 GB)** de copias de host de memoria de titulo (host copies of title memory 5637 (4903 MB)).
+    2. Como a versao anterior (v27.1) havia desativado globalmente o pressured() via VICTORY_IGNORE_PRESSURE=1, a funcao EXACT.trim **parou de chamar pool.drain_ready()**, retendo todos os buffers de memoria na RAM e nunca mais devolvendo para o Windows!
+    3. As janelas e buffers de memoria do jogo (VICTORY_CARD_WINDOWS_MB e VICTORY_CARD_BUFFERS_MB) possuiam limites padroes baixos (1024 MB e 1600 MB em GPUs de 10 GB), forcando mais de **5.890 MB (5.9 GB)** a transbordarem para a memoria compartilhada da RAM (	he PC's shared with the card 5890 MB in use), em vez de subirem para a VRAM rapida da RTX 3080.
+- **Acoes Aplicadas no Codigo Rust e Launcher:**
+  1. **Restauracao da Medicao Real de Pressao de Memoria (crates/victory-gpu/src/residency.rs):**
+     - Restaurado 
+ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema operacional.
+     - Isso reativa a drenagem automatica de buffers aposentados (EXACT.trim -> pool.drain_ready()), uav pools e staging, devolvendo ate **5 GB de RAM para o Windows**.
+  2. **Isolamento da Pressao no Pipeline de Texturas (crates/victory-gpu/src/draw.rs):**
+     - O bypass de pressao (effective_pressure) foi isolado **apenas** para o upload e catchup de texturas faciais/corporais (catchup_active e prefetch_limit). As texturas continuam subindo sem travas e os rostos das cutscenes permanecem perfeitos, sem prejudicar a limpeza da RAM do sistema.
+  3. **Despejo Ativo de Buffers para a VRAM da GPU (PLAY_RTX3080.cmd):**
+     - **VICTORY_CARD_WINDOWS_MB='2560'** (era 1024 MB): Move mais de 1.5 GB de buffers de geometria/cenario diretamente para a VRAM.
+     - **VICTORY_CARD_BUFFERS_MB='2560'** (era 1600 MB): Amplia o teto de buffers de shaders na GPU.
+     - **VICTORY_CARD_WINDOWS_PERCENT='92'** (era 80%): Permite que as janelas ocupem ate 92% da VRAM da placa.
+     - **VICTORY_TEXTURE_ROOM_PERCENT='90'** (era 88%): Aproveita ate 8.5 GB de VRAM na RTX 3080.
+     - **VICTORY_ALLOCATOR_TRIM_S='5'** e **VICTORY_SPARE_BLOCKS='4'**: Drenagem de working set acelerada a cada 5 segundos.
+  4. **Recompilado ictory.exe** com sucesso e copiado para a raiz.

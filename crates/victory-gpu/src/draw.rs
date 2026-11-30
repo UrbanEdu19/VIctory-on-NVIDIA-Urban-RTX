@@ -3985,7 +3985,10 @@ impl State {
         let frame_pass = !required && !baking && sync.is_none();
         static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let catchup = *CATCHUP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
+        static IGNORE_PRESSURE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let unthrottle = *IGNORE_PRESSURE.get_or_init(|| std::env::var_os("VICTORY_IGNORE_PRESSURE").is_some_and(|v| v == "1"));
         let pressured = crate::residency::pressured();
+        let effective_pressure = if unthrottle { false } else { pressured };
         let vram_budget = memory.map(|[budget, ..]| budget);
         // With `VICTORY_DUE_INDEX=1` and `VICTORY_TEXSPK_PASS_MS` set, skip the
         // queue prep and due snapshot when this frame's pass time ceiling is
@@ -3996,7 +3999,7 @@ impl State {
             && let Some(cap) = texspk_pass_ms()
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
-            let max_cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup && room && !pressured);
+            let max_cap = texspk_cap_ms(cap, vram_budget, room, effective_pressure, catchup && room && !effective_pressure);
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();
@@ -4091,7 +4094,7 @@ impl State {
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
         // drains; `VICTORY_TEXTURE_CATCHUP=0` keeps the plain budget.
-        let catchup_active = catchup && on_time >= 1024 && room && !pressured;
+        let catchup_active = catchup && on_time >= 1024 && room && !effective_pressure;
         let (per_frame, span) = if catchup_active { (per_frame * 3, span * 3) } else { (per_frame, span) };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
@@ -4109,7 +4112,7 @@ impl State {
         } else {
             crate::residency::prefetch_limit(
                 bytes_at_most,
-                pressured,
+                effective_pressure,
                 crate::residency::critical_commit(),
                 crate::residency::limited_host_ram(),
                 crate::texture::live_staging_bytes(),

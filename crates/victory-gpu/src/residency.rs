@@ -287,10 +287,6 @@ fn scaled_default_with(small_ram: bool, found: Option<u64>, small: u64, large: u
 }
 
 fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
-    static IGNORE: OnceLock<bool> = OnceLock::new();
-    if *IGNORE.get_or_init(|| std::env::var_os("VICTORY_IGNORE_PRESSURE").is_some_and(|v| v == "1")) {
-        return false;
-    }
     if was {
         physical < 5 * GIB || commit < 6 * GIB
     } else {
@@ -336,10 +332,6 @@ pub(crate) fn physical_free() -> u64 {
 }
 
 pub(crate) fn pressured() -> bool {
-    static IGNORE: OnceLock<bool> = OnceLock::new();
-    if *IGNORE.get_or_init(|| std::env::var_os("VICTORY_IGNORE_PRESSURE").is_some_and(|v| v == "1")) {
-        return false;
-    }
     PRESSURED.load(Ordering::Relaxed)
 }
 
