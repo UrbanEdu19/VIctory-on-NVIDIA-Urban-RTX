@@ -603,3 +603,18 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - **DirectStorage nativo (`crates/victory-hle/src/modules/dstorage/native_dstorage.rs`).**
   - **Base de Hardware Ray Tracing / RayQuery (`hwrt.rs`, `rayquery.rs`, `xboxbvh.rs`)** e otimizações gerais no tradutor de shaders (`fold.rs`, `lds.rs`, `cube_array.rs`, `trips.rs`), `ambient.rs`, `draw.rs`, `gpudetile.rs`, `memguard.rs` e `streamline.rs`.
 - **Launcher [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):** mantida a detecção automática de VRAM (`10 GB` vs `12–16 GB+`) e RAM (`16 GB` vs `24 GB+`) da v26.4, atualizada para `v26.5`.
+
+
+---
+
+## v26.6 — Correção da Tela Preta com Áudio (`compilemem` + `COMPUTE_WAIT_MS`) (2026-11-30)
+
+- **Diagnóstico do log da v26.5 (`victory-nvidia-20261130-125326.log`, `16:24:57–16:27:31`):**
+  - **Sintoma:** Após atualizar para a `v26.5`, ao carregar a cena, o jogo ficou com tela preta exibindo apenas legendas e áudio, rodando a `0.3–0.8 FPS` (`1272–3826 ms/frame`).
+  - **Causa raiz comprovada no log:**
+    1. A nova versão invalidou/mudou chaves de pipeline, exigindo a compilação de `~643` pipelines novos em tempo real após o `-Preload`.
+    2. Com 16 GB de RAM (`physical_free` entre `332–548 MB`, abaixo do piso macio de `1024 MB` do `compilemem`), o `compilemem.rs` entrou em `pressured=true` e estrangulou a compilação para **1 único compile por vez (`1 running`)**, acumulando **`983` esperas (`1.021.136 ms` no total)** e **`486` compilações adiadas (`put off after waiting`)**, mesmo havendo `34.8–36.1 GB` de commit livre e cada compile consumindo em média `2–32 MB`.
+    3. Como os pipelines de renderização/compute não ficavam prontos, cada frame esperava até `3942 ms` em `compute pipelines: this frame waited its most for them` (`VICTORY_PIPELINE_COMPUTE_WAIT_MS` padrão de `3000 ms`) e dropava **`713–2283 draws` e `1915–2044 indirects` por frame** (`dropped for pipelines not made yet`), deixando o mundo 3D preto (apenas legenda/HUD desenhavam) com `0` falhas `0x8007000e`.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd) (Modos 1, 2 e 3):**
+  - Adicionado **`VICTORY_COMPILE_MEMORY='0'`**: desativa o estrangulamento de fila única do `compilemem`, permitindo que os workers configurados (`WORKERS=2` em 16 GB RAM / `WORKERS=4` em 24 GB+) compilem em paralelo sem adiar compilações.
+  - Adicionado **`VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'`**: limita a espera síncrona por compute pipelines a `500 ms` por frame (em vez de `3000 ms`), evitando travamentos de `3–4 s/frame` enquanto os workers finalizam a compilação em segundo plano.
