@@ -618,3 +618,17 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
 - **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd) (Modos 1, 2 e 3):**
   - Adicionado **`VICTORY_COMPILE_MEMORY='0'`**: desativa o estrangulamento de fila única do `compilemem`, permitindo que os workers configurados (`WORKERS=2` em 16 GB RAM / `WORKERS=4` em 24 GB+) compilem em paralelo sem adiar compilações.
   - Adicionado **`VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'`**: limita a espera síncrona por compute pipelines a `500 ms` por frame (em vez de `3000 ms`), evitando travamentos de `3–4 s/frame` enquanto os workers finalizam a compilação em segundo plano.
+
+
+---
+
+## v26.7 — Rollback para Base Estável `v26.4` (Fim do Erro `0x80070057` e Tela Preta da Atualização 30/11) (2026-11-30)
+
+- **Diagnóstico do log da v26.6 (`victory-nvidia-20261130-140459.log`, `17:07:53–17:08:50`):**
+  - `VICTORY_COMPILE_MEMORY='0'` eliminou as travas de espera no `compilemem` (`0 waited to start, 0 put off after waiting`).
+  - Porém, o código da atualização de `30/11` (`v26.5`) manteve tela preta a `1–7 FPS` nas cutscenes (`2411 draws dropped for pipelines not made yet`, `VICTORY_THIN` em `613–698 ms`) e culminou em **crash fatal D3D12 `0x80070057`**:
+    `ERROR victory_gpu::host: a host command list did not close (Parâmetro incorreto. (0x80070057)): a command recorded into it was invalid`.
+- **Ação aplicada:**
+  - **Rollback completo do código-fonte do emulador** (`crates/`, `apps/`, `xtask/`, `scripts/play-foxhound.ps1`, `Cargo.toml`, `Cargo.lock`, `docs/`) para a tag estável **`v26.4-antes-update-30nov`** (última base comprovada rodando gameplay sem tela preta e sem `0x80070057`).
+  - **Mantidas** todas as melhorias de launcher/compatibilidade em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd): detecção automática de VRAM (`10 GB` vs `12–16 GB+`), detecção automática de RAM (`16 GB` vs `24 GB+`), `VICTORY_COMPILE_MEMORY='0'`, `VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'`, `bindings.ini` e detecção automática de `game_dir.txt`.
+  - **Recompilado** `victory.exe` (`cargo build --release --locked`) e atualizado na raiz e em `target\release\victory.exe`.

@@ -599,8 +599,6 @@ fn main() -> Result<()> {
     // Before anything else can take the address space it needs.
     #[cfg(windows)]
     victory_hle::reserve_upload_space();
-    #[cfg(windows)]
-    victory_hle::modules::xmem::reserve_title_spare();
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if std::env::var_os("VICTORY_AUDIO_CAPTURE").is_some() {
@@ -624,9 +622,12 @@ fn main() -> Result<()> {
             if clear && let Err(e) = play::clear_shaders() {
                 println!("The shader cache was not cleared: {e:#}. Starting the game.");
             }
-            // An explicit request also runs when the automatic preload already completed.
-            if preload || ready.warmup_mark.is_some() {
-                play::preload(&ready.exe, ready.warmup_mark.as_deref());
+            // `preload` is the one asked for by a start that already named it (`--preload`, the F1
+            // menu's restart, `scripts\play-foxhound.ps1`); `ready.preload` is the first start of
+            // this victory.exe, which `prepare` decides and marks. Setting `VICTORY_PRELOAD` for
+            // it there would not work: it is read above, before `prepare` runs.
+            if preload || ready.preload {
+                play::preload(&ready.exe);
             }
             victory_core::logging::init("info");
             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
@@ -643,11 +644,6 @@ fn main() -> Result<()> {
             play::hold_window();
         }
         return done;
-    }
-    // Their shader cache key and pipelines must be the ones a start uses.
-    #[cfg(windows)]
-    if matches!(cli.command, Command::Shaders { .. } | Command::Warm { .. } | Command::Preload { .. }) {
-        play::apply_defaults();
     }
     victory_core::logging::init("info");
     match cli.command {
@@ -714,7 +710,7 @@ fn main() -> Result<()> {
                 } else if recorded {
                     "every known pipeline (--all)"
                 } else {
-                    "every known pipeline (no earlier run left a list of enough pipelines; --used skips the full warm-up)"
+                    "every known pipeline (no earlier-run list found; --used skips the full warm-up)"
                 }
             );
             warm::run(jobs, None, false, used, None)?;
