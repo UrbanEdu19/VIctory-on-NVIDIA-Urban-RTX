@@ -741,3 +741,17 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
      - **VICTORY_TEXTURE_ROOM_PERCENT='90'** (era 88%): Aproveita ate 8.5 GB de VRAM na RTX 3080.
      - **VICTORY_ALLOCATOR_TRIM_S='5'** e **VICTORY_SPARE_BLOCKS='4'**: Drenagem de working set acelerada a cada 5 segundos.
   4. **Recompilado ictory.exe** com sucesso e copiado para a raiz.
+
+
+---
+
+## v27.4 — Correcao Definitiva dos Rostos em Cutscenes (02384a60fda6f2d0), FSR 3 FG e Alivio de CPU (2026-11-30)
+
+- **Descoberta do Bug dos Rostos ("Boneco Liso sem Face"):**
+  - Identificado no codigo (`crates/victory-gpu/src/host/menu.rs`, `scripts/play-gta6-framegen.ps1` e `play-foxhound.ps1`) que o hash `02384a60fda6f2d0` corresponde ao shader de **Face Mesh Relocation** (`CS_DefragHeap_ComputeRelocations`).
+  - O projeto original colocava por padrao `VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'`, descartando sumariamente a malha facial nas cutscenes para economizar calculos.
+  - Corrigido: `02384a60fda6f2d0` foi totalmente removido do descarte (`VICTORY_LEAVE_OUT=''`), restaurando os rostos, bocas e expressoes detalhadas em todas as cutscenes.
+- **Analise dos Prints Enviados (Diagnostico Real de Hardware):**
+  - **Uso de VRAM Resolvido:** Subiu para **8.604 MB** (~86% dos 10 GB da RTX 3080), comprovando que as janelas e buffers de 2.5 GB agora residem na memoria de video.
+  - **Uso de GPU em 50%–60% (Diagnostico do Emulador):** O proprio emulador mostra no topo: `LIMIT: YOUR CPU (THE GPU WAITS 22 OF EVERY 65 MS)`. A GPU RTX 3080 e tao rapida para renderizar em 720p/DLSS que fica ociosa esperando a CPU terminar de gerenciar as 3.500–5.000 draw calls e lidar com os 39 GB de commit (swapping de SSD para 16 GB de RAM fisica).
+  - **Correcao do Menu F1 (`victory-settings.txt`):** O usuario havia salvo no F1 com `FRAME GEN TYPE < DLSS >` e `3X`, o que ativa um mod experimental (MFG Unlocker) instavel na RTX 3080. Corrigido para `FSR 3 FG 2x` nativo e ativados `VICTORY_ASYNC_SUBMIT=1`, `VICTORY_THIN=1`, `VICTORY_CARD_BUFFERS_MIN_KB=64` e `JOIN_PARTS=8` para descarregar a CPU.
