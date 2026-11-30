@@ -658,3 +658,27 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - Por `pressured=true` estar ativo em 16 GB de RAM, `catchup_active` (`!pressured`) não pôde triplicar o orçamento, e **`2936` texturas deram `memory not there`**, mantendo `VICTORY_SHOW_AFTER=1` com texturas neutras (boneco liso sem face) durante as trocas rápidas de câmera. (Desligar `VICTORY_SHOW_AFTER=0` não é seguro pois causa *page fault* / *device lost* documentado em `descriptor/host.rs`).
 - **Mudança aplicada em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
   - Removido `VICTORY_PIPELINE_COMPUTE_WAIT_MS='500'` (restaurado padrão `3000 ms`) para evitar que *compute pipelines* novos durante cutscenes sejam abortados/dropados antes de terminar a compilação.
+
+
+---
+
+## v27.0 — Fix Definitivo de Vídeos Travados a 1 FPS e Aceleração de Rostos/Texturas em Cutscenes (2026-11-30)
+
+- **Diagnóstico da Cutscene/Vídeo Travado (Imagem 3 - 0.7 a 1 FPS, Tela Preta, Legenda e 29.929 MB de Commit):**
+  - **Causa da Tela Preta em Vídeos Bink (.bk2):** O jogo usa a biblioteca `Bink2Scarlett.dll` para decodificar vídeos de introdução e transições em 4K por software na CPU. Em computadores com 16 GB de RAM física, o commit total do Windows estoura para ~30 GB (`29929 MB` no MSI Afterburner). O Windows entra em trashing massivo de swap no arquivo de paginação do SSD/HD, a CPU congela tentando ler os quadros do vídeo (`1309.9 ms/frame` = ~0.7 FPS), a tela fica preta e apenas o som toca até ocorrer um crash por exaustão.
+  - **Solução (`VICTORY_SKIP_BINK='1'`):** Ativado em todos os modos do launcher. Faz com que a engine avance os vídeos Bink que não estão em loop direto para o último frame, sem desperdiçar ciclos de CPU nem memória RAM, entregando o controle imediatamente para o motor 3D do jogo.
+- **Diagnóstico do "Boneco Liso Sem Face" nas Cutscenes 3D:**
+  - **Causa Raiz no Motor Rust:** Em `crates/victory-gpu/src/residency.rs`, quando a RAM física livre do Windows é menor que 5 GB (em sistemas com 16 GB ela fica em ~350 MB), o emulador fixa `pressured = true`.
+  - Com `pressured = true`:
+    1. O catchup turbo de texturas era bloqueado (`catchup_active = catchup && on_time >= 1024 && room && !pressured` resultava em `false`).
+    2. O limite de prefetch por frame era podado para apenas 64 MB (`prefetch_limit`).
+    3. Em trocas rápidas de câmera nas cutscenes, as texturas de rostos/olhos/roupas não chegavam a tempo na VRAM e o descriptor DX12 exibia a textura neutra/cinza (`VICTORY_GONE_NEUTRAL`), deixando os personagens sem rosto ("bonecos lisos").
+    4. O emulador expurgava cópias de texturas da RAM a cada 1 segundo (`host_texture_idle_ms`), forçando releituras constantes do disco.
+- **Modificações Aplicadas no Código-Fonte e Launcher:**
+  1. **`crates/victory-gpu/src/residency.rs` (`pressured`):** Adicionada a variável de controle `VICTORY_IGNORE_PRESSURE=1`. Quando definida, impede que a falta de RAM física force o estado de pressão artificial, liberando o catchup turbo e o pré-carregamento integral de texturas.
+  2. **`PLAY_RTX3080.cmd`:**
+     - Adicionado **`VICTORY_SKIP_BINK='1'`** (elimina telas pretas a 1 FPS nos vídeos Bink).
+     - Adicionado **`VICTORY_IGNORE_PRESSURE='1'`** (destrava aceleração de streaming de texturas faciais/corporais).
+     - Adicionado **`VICTORY_HOST_TEXTURE_SWEEP='0'`** (mantém o cache de texturas em RAM sem descartar a cada 1 segundo).
+     - Ajustado **`VICTORY_TEXSPK_PASS_MS='32'`** e **`VICTORY_TEXTURE_STAGE_MS='150'`** para maior vazão de texturas por frame.
+  3. **Recompilado `victory.exe`** em modo release e atualizado na raiz.
