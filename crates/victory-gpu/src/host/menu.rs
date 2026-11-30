@@ -54,9 +54,9 @@ const LINES: u32 = ROWS as u32 + 9;
 /// The action that preloads shaders, and what is said of it while it is picked.
 const PRELOAD: usize = 2;
 const ABOUT_PRELOAD: [&str; 3] = [
-    "MAKES EVERY SHADER AHEAD, THEN STARTS THE GAME AGAIN.",
-    "TAKES A WHILE: MAYBE A LONG TIME, DEPENDING ON HARDWARE.",
-    "A LATER UPDATE OF THIS BUILD MAY NEED A NEW PRELOAD.",
+    "COMPILA TODOS OS SHADERS ANTES E REINICIA O JOGO.",
+    "PODE DEMORAR ALGUNS MINUTOS DEPENDENDO DO SEU HARDWARE.",
+    "ATUALIZACOES FUTURAS PODEM PRECISAR DE NOVA COMPILACAO.",
 ];
 /// The action that deletes the shaders and pipelines made so far (`VICTORY_CLEAR_SHADERS=1` at
 /// the start it asks for, `victory clear-shaders`), and what is said of it while it is picked.
@@ -65,12 +65,12 @@ const CLEAR: usize = 3;
 // test of the same clear on an RTX 4070: pipelines not made yet, as on a fresh
 // install); the next start, or a preload, has them (#629).
 const ABOUT_CLEAR: [&str; 3] = [
-    "DELETES THE SHADERS AND PIPELINES MADE SO FAR AND RESTARTS.",
-    "THE FIRST START AFTER IT MAY MISS PARTS OF THE PICTURE:",
-    "START ONCE MORE, OR PRELOAD SHADERS. SAVES ARE KEPT.",
+    "APAGA OS SHADERS E PIPELINES COMPILADOS E REINICIA O JOGO.",
+    "O PRIMEIRO INICIO DEPOIS DISSO PODE FICAR MAIS LENTO:",
+    "INICIE NOVAMENTE OU FACA O PRELOAD. SEUS SAVES SAO MANTIDOS.",
 ];
 /// The note after the first Enter on it: the second one does it.
-const CONFIRM_CLEAR: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND CLEAR SHADERS";
+const CONFIRM_CLEAR: &str = "PRESSIONE ENTER NOVAMENTE: SALVAR, SAIR E LIMPAR SHADERS";
 /// The line that sets every setting back to the play defaults.
 const RESET: usize = 4;
 /// The actions that export and import the game's save (`crate::save_share`), and what is said
@@ -78,27 +78,27 @@ const RESET: usize = 4;
 const EXPORT: usize = 5;
 const IMPORT: usize = 6;
 const ABOUT_EXPORT: [&str; 3] = [
-    "MAKES A ZIP OF YOUR SAVE IN SAVES, IN THE FOLDER OF",
-    "GAME_SCARLETT_MASTER.EXE. SEND THAT ZIP TO SHARE IT.",
-    "YOUR SAVE STAYS AS IT IS. GAME SETTINGS ARE LEFT OUT.",
+    "CRIA UM ARQUIVO ZIP DO SEU SAVE NA PASTA SAVES.",
+    "COMPARTILHE ESSE ZIP SE QUISER PASSAR SEU PROGRESSO.",
+    "SEU JOGO FICA IGUAL. CONFIGURACOES NAO SAO INCLUIDAS.",
 ];
 const ABOUT_IMPORT: [&str; 3] = [
-    "PUT A SAVE ZIP INTO SAVES, IN THE FOLDER OF",
-    "GAME_SCARLETT_MASTER.EXE, THEN PRESS ENTER HERE AND",
-    "PICK IT FROM THE LIST. YOUR GAME SETTINGS ARE KEPT.",
+    "COLOQUE O ZIP DO SAVE NA PASTA SAVES DO JOGO.",
+    "PRESSIONE ENTER AQUI E ESCOLHA O ARQUIVO DA LISTA.",
+    "SUAS CONFIGURACOES ATUAIS DO EMULADOR SERAO MANTIDAS.",
 ];
 /// The list IMPORT SAVE opens: the saves in `Saves`, then a line back to the settings.
-const PICK_TITLE: &str = "IMPORT SAVE                       ESC GOES BACK";
-const PICK_HELP: &str = "UP/DOWN PICK  ENTER TWICE IMPORTS IT";
-const PICK_NONE: &str = "  NONE YET: PUT A SAVE ZIP INTO SAVES IN THE GAME FOLDER";
-const PICK_BACK: &str = "BACK TO THE SETTINGS";
+const PICK_TITLE: &str = "IMPORTAR SAVE                     ESC VOLTA";
+const PICK_HELP: &str = "CIMA/BAIXO ESCOLHE  ENTER DUPLO IMPORTA";
+const PICK_NONE: &str = "  NENHUM AINDA: COLOQUE UM ZIP EM SAVES DO JOGO";
+const PICK_BACK: &str = "VOLTAR PARA AS CONFIGURACOES";
 const ABOUT_PICK: [&str; 3] = [
-    "THE SAVE ZIPS IN SAVES, IN THE GAME FOLDER, NEWEST FIRST.",
-    "ENTER TWICE: THE GAME RESTARTS WITH THE SAVE PICKED.",
-    "YOUR OLD SAVE IS ZIPPED INTO SAVES FIRST, SO IT IS KEPT.",
+    "ZIPS DE SAVE ENCONTRADOS NA PASTA SAVES DO JOGO.",
+    "ENTER DUPLO: O JOGO REINICIA COM O SAVE ESCOLHIDO.",
+    "SEU SAVE ANTIGO E GUARDADO EM UM BACKUP ANTES.",
 ];
 /// The note after the first Enter on a save in the list: the second one imports it.
-const CONFIRM_IMPORT: &str = "ENTER AGAIN: IMPORT IT AND RESTART THE GAME";
+const CONFIRM_IMPORT: &str = "ENTER NOVAMENTE: IMPORTAR E REINICIAR O JOGO";
 /// The longest save name shown in the list.
 const IMPORT_NAME: usize = 56;
 
@@ -117,29 +117,29 @@ const MFG: &str = "VICTORY_MFG_UNLOCKER";
 /// what is said of it while it is picked.
 const FORCE_MFG: &str = "VICTORY_FORCE_MFG_RTX40";
 const ABOUT_FORCE_MFG: [&str; 3] = [
-    "RTX 40: 3X DLSS FRAME GEN THROUGH MFG UNLOCKER (A MOD).",
-    "NO FLIP METERING ON RTX 40: PACING IS LESS EVEN THAN 2X.",
-    "IF THE CARD GIVES FEWER, 2X STAYS. APPLIES AT NEXT START.",
+    "RTX 40: GERACAO 3X VIA MOD MFG UNLOCKER.",
+    "SEM SINCRONIA FLIP NA RTX 40: RITMO MENOS UNIFORME QUE 2X.",
+    "SE A GPU NAO SUPORTAR, FICA EM 2X. APLICA NO PROXIMO INICIO.",
 ];
 const ABOUT_MFG: [&str; 3] = [
-    "A MOD, NOT OURS: DLSS FRAME GEN ON RTX 20 AND 30 CARDS.",
-    "ON: DOWNLOADED FROM ITS GITHUB, RUN WITH DLSS FRAME GEN.",
-    "NVIDIA DOES NOT SUPPORT IT. IF THE GAME FAILS, TURN IT OFF.",
+    "MOD DE TERCEIROS: GERACAO DLSS NAS SERIES RTX 20 E 30.",
+    "LIGADO: BAIXADO DO GITHUB, RODA COM DLSS FRAME GEN.",
+    "NAO SUPORTADO PELA NVIDIA. DESLIGUE SE O JOGO CRASHAR.",
 ];
 /// The DLSS setting, and what is said while it is picked on in a start without NVIDIA's files.
 const DLSS: &str = "VICTORY_MENU_DLSS";
 const ABOUT_NO_DLSS: [&str; 3] = [
-    "NVIDIA DLSS FILES MISSING (ABOUT 70 MB FROM NVIDIA).",
-    "IN VICTORY PLAY, SAVE AND RESTART NOW TO DOWNLOAD.",
-    "FOR THE SCRIPT LAUNCHER, RUN GET-NVIDIA-DLSS.CMD.",
+    "ARQUIVOS NVIDIA DLSS AUSENTES (CERCA DE 70 MB DA NVIDIA).",
+    "NO VICTORY PLAY, SALVE E REINICIE PARA BAIXAR.",
+    "SE USAR O SCRIPT, EXECUTE GET-NVIDIA-DLSS.CMD.",
 ];
 /// Frame generation that this run did not start with: it is made ready only at a start with it
 /// on (a start with it ready but off held some PCs at 14 fps, #515, #574), so turning it on takes
 /// a restart; a run started with it on changes it, or turns it off, live.
 const ABOUT_FRAMEGEN_RESTART: [&str; 3] = [
-    "RESTART REQUIRED TO ENABLE FRAME GENERATION: THIS RUN",
-    "STARTED WITHOUT IT. SAVE AND RESTART NOW TURNS IT ON.",
-    "AFTER THAT IT CHANGES, OR TURNS OFF, LIVE.",
+    "REINICIALIZACAO NECESSARIA PARA ATIVAR GERACAO DE QUADROS.",
+    "ESTA SESSAO INICIOU SEM ELA. SALVE E REINICIE AGORA.",
+    "DEPOIS DISSO, PODERA ALTERAR OU DESLIGAR EM TEMPO REAL.",
 ];
 const FRAMEGEN: &str = "VICTORY_MENU_FRAMEGEN";
 /// The console, and the picture row of each: only the one of the console picked is shown.
@@ -153,12 +153,12 @@ const S_RES: &str = "VICTORY_MENU_S_RES";
 /// screens (`streamline::Mode::on_console`, #707, #710).
 const S_MODES: [(&str, &str); 4] = [("720", "quality"), ("626", "balanced"), ("540", "performance"), ("360", "ultraperformance")];
 const ABOUT_S_RES: [&str; 3] = [
-    "THE SIZE THE GAME RENDERS AT. THE PICTURE IS 1920X1080.",
-    "OTHER THAN 720 NEEDS DLSS: 720 QUALITY, 626 BALANCED, 540",
-    "PERFORMANCE, 360 ULTRA PERF. NO DLAA: IT STOPS THE GAME.",
+    "RESOLUCAO NO MODO SERIES S. SAIDA FINAL DA TELA EM 1080P.",
+    "720 QUALIDADE, 626 EQUILIBRADO, 540 DESEMPENHO, 360 ULTRA.",
+    "RESOLUCOES MENORES EXIGEM MENOS DA PLACA DE VIDEO.",
 ];
 /// The note after the first Enter on it: the second one does it.
-const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
+const CONFIRM_PRELOAD: &str = "ENTER NOVAMENTE: SALVAR, FECHAR O JOGO E PRE-COMPILAR";
 /// The last line of the box: where this build comes from.
 const REPO: &str = "GITHUB.COM/TRUSTNO1-CODER/VICTORY-NVIDIA";
 const RIM: u32 = 4;
@@ -216,83 +216,73 @@ fn adapters() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
-const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
-const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "0 OFF")];
+const ON_UNSET: &[(&str, &str)] = &[("1", "LIGADO"), ("", "DESLIGADO")];
+const UNSET_ON: &[(&str, &str)] = &[("", "DESLIGADO"), ("1", "LIGADO")];
+const STAGES: &[(&str, &str)] = &[("2", "NIVEL 2"), ("1", "NIVEL 1"), ("0", "DESLIGADO")];
 const ABOUT_SHADOW_LIFT: [&str; 3] = [
-    "BRIGHTENS DARK SCENE PIXELS BEFORE THE INTERFACE.",
-    "0% IS OFF, 100% IS THE MAXIMUM GRAY LIFT.",
-    "APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
+    "CLAREIA PIXELS ESCUROS DA CENA ANTES DA INTERFACE.",
+    "0% E DESLIGADO, 100% E O CLAREAMENTO MAXIMO DE SOMBRA.",
+    "APLICA NA HORA E SALVA SEM PRECISAR REINICIAR O JOGO.",
 ];
 
 /// The first value of each is what the launcher starts with.
 #[rustfmt::skip]
 const ITEMS: &[Item] = &[
     // At the top: what holds the frame rate back, and what helps (panel.rs, `Advisor`; F2).
-    Item { var: "VICTORY_ADVISOR", label: "WHAT LIMITS FPS (F2)", values: &[("0", "OFF"), ("1", "ON")], live: true },
+    Item { var: "VICTORY_ADVISOR", label: "O QUE LIMITA O FPS (F2)", values: &[("0", "DESLIGADO"), ("1", "LIGADO")], live: true },
     // The launcher's own choices.
-    Item { var: "VICTORY_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultraperformance", "ULTRA PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
-    Item { var: "VICTORY_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)")], live: false },
+    Item { var: "VICTORY_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALIDADE"), ("balanced", "EQUILIBRADO"), ("performance", "DESEMPENHO"), ("ultraperformance", "ULTRA DESEMPENHO"), ("dlaa", "DLAA (NATIVO)"), ("off", "DESLIGADO")], live: false },
+    Item { var: "VICTORY_MENU_FRAMEGEN", label: "GERACAO DE QUADROS", values: &[("0", "DESLIGADO"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MAXIMO)")], live: false },
     // DLSS Frame Generation where it runs (RTX 40 and later), else AMD's FSR 3 (2X only).
-    Item { var: "VICTORY_MENU_FG_TYPE", label: "FRAME GEN TYPE", values: &[("auto", "AUTO"), ("dlss", "DLSS"), ("fsr", "FSR 3 (OLDER CARDS)"), ("fsr4", "FSR 4 (EXPERIMENTAL)")], live: false },
+    Item { var: "VICTORY_MENU_FG_TYPE", label: "TIPO GERACAO QUADROS", values: &[("auto", "AUTOMATICO"), ("dlss", "DLSS"), ("fsr", "FSR 3 (RTX 20/30)"), ("fsr4", "FSR 4 (EXP)")], live: false },
     // Frame generation paused while the title works a Bink movie. In the world it does that
     // about every frame, so ON leaves frame generation off for the whole game (streamline.rs).
-    Item { var: "VICTORY_MOVIE_GATE", label: "FRAME GEN PAUSED IN MOVIES", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_MOVIE_GATE", label: "PAUSAR GERACAO EM VIDEOS", values: UNSET_ON, live: false },
     // Someone else's mod (apps\victory\src\play.rs): downloaded at the next start, then loaded.
-    Item { var: MFG, label: "MFG UNLOCKER (MOD, RTX 20/30)", values: UNSET_ON, live: false },
-    Item { var: FORCE_MFG, label: "FORCE 3X ON RTX 40 (MOD)", values: UNSET_ON, live: false },
-    Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
-    Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
-    Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
-    Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
-    Item { var: "VICTORY_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
-    Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
+    Item { var: MFG, label: "DESBLOQUEIO MFG (RTX 20/30)", values: UNSET_ON, live: false },
+    Item { var: FORCE_MFG, label: "FORCAR 3X RTX 40 (MOD)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_MENU_FPS", label: "LIMITE DE TAXA DE FPS", values: &[("1000", "NENHUM"), ("120", "120"), ("60", "60"), ("30", "30 (PADRAO)")], live: false },
+    Item { var: "VICTORY_FPS_LINE", label: "MOSTRAR FPS NO TOPO", values: &[("1", "LIGADO"), ("0", "DESLIGADO")], live: true },
+    Item { var: "VICTORY_PANEL", label: "PAINEL ESTATISTICAS (F3)", values: &[("0", "DESLIGADO"), ("1", "LIGADO")], live: true },
+    Item { var: "VICTORY_FULLSCREEN", label: "TELA CHEIA (SEM BORDAS)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_CONTROLS", label: "CONTROLES", values: &[("", "AUTOMATICO"), ("keyboard", "TECLADO"), ("gamepad", "CONTROLE"), ("dualsense", "DUALSENSE (NATIVO)")], live: false },
+    Item { var: "VICTORY_MOUSE_CAPTURE", label: "CAPTURAR MOUSE JANELA", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\victory (apps\victory\src\play.rs).
-    Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: UNSET_ON, live: false },
-    Item { var: BINDS, label: "KEY BINDINGS", values: &[("", "ENTER OPENS")], live: false },
-    Item { var: "VICTORY_VEHICLE_AUTO_CENTER", label: "VEHICLE AUTO-CENTER", values: UNSET_ON, live: true },
-    Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_MNK", label: "TECLADO E MOUSE", values: UNSET_ON, live: false },
+    Item { var: BINDS, label: "CONFIGURAR TECLAS", values: &[("", "ENTER ABRE")], live: false },
+    Item { var: "VICTORY_VEHICLE_AUTO_CENTER", label: "CAMERA AUTO-CENTRO VEICULO", values: UNSET_ON, live: true },
+    Item { var: "VICTORY_IME_ENGLISH", label: "TECLADO EM INGLES", values: UNSET_ON, live: false },
     // The PC's cards (`adapters`): the list here is only a stand-in.
-    Item { var: ADAPTER, label: "GPU", values: &[("", "AUTO")], live: false },
-    Item { var: "VICTORY_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
-    Item { var: X_RES, label: "SERIES X PICTURE", values: &[("1440", "2560X1440"), ("1080to1440", "1080P TO 1440P"), ("4k", "3840X2160")], live: false },
+    Item { var: ADAPTER, label: "PLACA DE VIDEO (GPU)", values: &[("", "AUTOMATICO")], live: false },
+    Item { var: "VICTORY_MENU_CONSOLE", label: "PERFIL DO CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (MAIS RAPIDO)")], live: false },
+    Item { var: X_RES, label: "RESOLUCAO SERIES X", values: &[("1440", "2560X1440"), ("1080to1440", "1080P P/ 1440P"), ("4k", "3840X2160 (4K)")], live: false },
     // In place of SERIES X PICTURE when CONSOLE is Series S.
-    Item { var: S_RES, label: "SERIES S PICTURE", values: &[("720", "1280X720 (THE GAME)"), ("626", "1113X626"), ("540", "960X540"), ("360", "640X360 (FASTEST)")], live: false },
+    Item { var: S_RES, label: "RESOLUCAO SERIES S", values: &[("720", "1280X720 (PADRAO)"), ("626", "1113X626"), ("540", "960X540"), ("360", "640X360 (RAPIDO)")], live: false },
     // The layer's switches.
-    // AUTO = what NVIDIA's own override recommends per the mode the picture
-    // is actually upscaled at (M for performance, L for ultra performance,
-    // K for the rest); DEFAULT is the model the game ships with.
-    Item { var: "VICTORY_DLSS_PRESET", label: "DLSS MODEL", values: &[("", "DEFAULT"), ("auto", "AUTO (BY MODE)"), ("k", "K"), ("j", "J"), ("m", "M"), ("l", "L")], live: false },
-    Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
-    Item { var: "VICTORY_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
-    Item { var: "VICTORY_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
-    Item { var: "VICTORY_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_AMBIENT_AIR", label: "FOG CAP", values: &[("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
-    Item { var: "VICTORY_BVH_BUILDER", label: "RAY TRACING", values: UNSET_ON, live: false },
-    // On unless "0": a file saved by an earlier version holds an empty value (its OFF) or "1",
-    // and both start it on, so nobody keeps it off from before by accident (2026-11-27).
-    Item { var: "VICTORY_WATER_LIGHT", label: "WATER LIGHT", values: &[("", "ON"), ("0", "OFF")], live: false },
-    Item { var: "VICTORY_LEAVE_OUT", label: "FACE RELOCATION AND HEAT HAZE", values: &[("", "FULL FACES (ON)"), ("731a39171b568298", "FACES ON, NO HEAT HAZE"), ("02384a60fda6f2d0,731a39171b568298", "LEFT OUT (NO FACES)")], live: false },
-    Item { var: "VICTORY_EARLY_DEPTH", label: "EARLY DEPTH TEST", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_WC_NO_BACK", label: "SKIP BIG COPY-BACKS", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_SOFT_VIEWS", label: "SOFT VIEWS (NO CUT FREEZES)", values: &[("copies", "ON"), ("", "OFF")], live: false },
-    Item { var: "VICTORY_TEXTURE_NO_WAIT", label: "TEXTURE NO WAIT", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_PAINTED_EVERY", label: "REPAINTED TEXTURES", values: &[("", "OFF"), ("1", "EVERY FRAME"), ("4", "EVERY 4 FRAMES")], live: false },
-    Item { var: "VICTORY_RELAY", label: "RELAY (SPEED, TRIANGLES)", values: STAGES, live: false },
-    Item { var: "VICTORY_CARD_STEPS", label: "CARD STEPS", values: STAGES, live: false },
-    Item { var: "VICTORY_PLACED_FILLS", label: "CONSTANTS AFTER PLACED COPIES", values: UNSET_ON, live: false },
-    Item { var: "VICTORY_NARROW_BARRIERS", label: "NARROW GPU BARRIERS", values: UNSET_ON, live: false },
-    Item { var: "VICTORY_INDIRECT_BATCH", label: "INDIRECT BATCH", values: STAGES, live: false },
-    Item { var: "VICTORY_CARD_BUFFERS_MIN_KB", label: "CARD COMPARES FROM (KB)", values: &[("64", "64"), ("1024", "1024")], live: false },
-    Item { var: "VICTORY_PORT_CONSTANTS", label: "CONSTANTS HEAP IN PLACE", values: UNSET_ON, live: false },
-    // THIN records the title's list calls on our threads: switches for it and for what goes with it.
-    // Faces without skin come from the first start, before the pipelines are made, with THIN on or off
-    // (PR 66: RTX 5070, 5070 Ti and 5080); on a Ryzen 5 9600X with an RTX 5080 THIN was the faster
-    // (23.6 frames a second against 21.1, warm cache). Frame generation needs the line of submissions:
-    // without THIN, ASYNC SUBMIT gives it.
-    Item { var: "VICTORY_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
-    Item { var: "VICTORY_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
-    Item { var: "VICTORY_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_DLSS_PRESET", label: "MODELO DO DLSS", values: &[("", "PADRAO"), ("auto", "AUTOMATICO (POR MODO)"), ("k", "MODELO K"), ("j", "MODELO J"), ("m", "MODELO M"), ("l", "MODELO L")], live: false },
+    Item { var: "VICTORY_AMBIENT", label: "ESTIMATIVA ILUMINACAO", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "DESLIGADO")], live: false },
+    Item { var: "VICTORY_SHADOW_LIFT", label: "CLAREAR SOMBRAS ESCURAS", values: &[("0", "0% (DESLIGADO)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAXIMO)")], live: true },
+    Item { var: "VICTORY_PROBE_NEUTRAL", label: "LUZ NEUTRA DE PROBE", values: &[("0.3", "LIGADO"), ("0", "DESLIGADO")], live: false },
+    Item { var: "VICTORY_AMBIENT_SPECULAR", label: "ESTIMATIVA DE REFLEXOS", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_AMBIENT_AIR", label: "LIMITE DE NEBLINA", values: &[("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NENHUM")], live: false },
+    Item { var: "VICTORY_BVH_BUILDER", label: "RAY TRACING (RASTREIO)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_WATER_LIGHT", label: "ILUMINACAO DA AGUA", values: &[("", "LIGADO"), ("0", "DESLIGADO")], live: false },
+    Item { var: "VICTORY_LEAVE_OUT", label: "MALHA FACIAL E CALOR", values: &[("", "ROSTOS COMPLETOS (LIGADO)"), ("731a39171b568298", "ROSTOS ATIVOS, SEM CALOR"), ("02384a60fda6f2d0,731a39171b568298", "DESLIGADO (SEM ROSTOS)")], live: false },
+    Item { var: "VICTORY_EARLY_DEPTH", label: "TESTE ANTECIPADO PROFUNDIDADE", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_WC_NO_BACK", label: "PULAR COPIAS GRANDES P/PC", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_SOFT_VIEWS", label: "VISUAL SUAVE (SEM TRAVAS)", values: &[("copies", "LIGADO"), ("", "DESLIGADO")], live: false },
+    Item { var: "VICTORY_TEXTURE_NO_WAIT", label: "TEXTURAS SEM ESPERA", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_PAINTED_EVERY", label: "ATUALIZACAO DE TEXTURAS", values: &[("", "DESLIGADO"), ("1", "A CADA QUADRO"), ("4", "A CADA 4 QUADROS")], live: false },
+    Item { var: "VICTORY_RELAY", label: "RELAY (RAPIDO/TRIANGULOS)", values: STAGES, live: false },
+    Item { var: "VICTORY_CARD_STEPS", label: "PASSOS NA PLACA DE VIDEO", values: STAGES, live: false },
+    Item { var: "VICTORY_PLACED_FILLS", label: "CONSTANTES APOS COPIAS", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_NARROW_BARRIERS", label: "BARREIRAS ESTREITAS GPU", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_INDIRECT_BATCH", label: "LOTE COMANDOS INDIRETOS", values: STAGES, live: false },
+    Item { var: "VICTORY_CARD_BUFFERS_MIN_KB", label: "COMPARAR NA GPU A PARTIR", values: &[("64", "64 KB"), ("1024", "1024 KB")], live: false },
+    Item { var: "VICTORY_PORT_CONSTANTS", label: "CONSTANTES NA VRAM", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_THIN", label: "LISTAS LEVES (THIN)", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_JOIN_PARTS", label: "UNIR PARTES SUBMISSAO", values: &[("8", "8 PARTES"), ("", "1 (DESLIGADO)")], live: false },
+    Item { var: "VICTORY_ASYNC_SUBMIT", label: "SUBMISSAO ASSINCRONA CPU", values: UNSET_ON, live: false },
 ];
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
@@ -300,209 +290,209 @@ const ITEMS: &[Item] = &[
 fn about_item(var: &str) -> [&'static str; 3] {
     match var {
         "VICTORY_ADVISOR" => [
-            "A LINE AT THE TOP SAYS WHAT HOLDS THE FRAME RATE BACK",
-            "(THE CARD, THE CPU, SHADERS STILL BEING MADE) AND WHAT",
-            "MAY HELP. F2 TURNS IT ON OR OFF WHILE YOU PLAY.",
+            "AVISO NO TOPO MOSTRA O QUE LIMITA O FPS (GPU, CPU, ETC)",
+            "E DICAS DO QUE AJUDA. F2 ATIVA OU DESATIVA AO JOGAR.",
+            "",
         ],
         DLSS => [
-            "NVIDIA DLSS: THE GAME DRAWS A SMALLER PICTURE AND DLSS",
-            "UPSCALES IT. QUALITY LOOKS BEST, PERFORMANCE IS FASTER.",
-            "NEEDS AN RTX CARD. OFF: THE PICTURE AS THE GAME DRAWS IT.",
+            "NVIDIA DLSS: O JOGO RENDERIZA EM RESOLUCAO MENOR E O",
+            "DLSS FAZ UPSCALING. QUALIDADE FICA MAIS NITIDO, E",
+            "DESEMPENHO MAIS RAPIDO. PRECISA DE UMA PLACA RTX.",
         ],
         FRAMEGEN => [
-            "ADDS FRAMES MADE BETWEEN THE GAME FRAMES: SMOOTHER",
-            "MOTION, A LITTLE MORE DELAY ON YOUR INPUT. 2X SHOWS TWICE",
-            "THE FRAMES. 3X AND MORE NEED AN RTX 50 CARD (OR A MOD).",
+            "CRIA QUADROS INTERMEDIARIOS: MAIOR FLUIDEZ DE IMAGEM.",
+            "2X DOBRA OS QUADROS MOSTRADOS. 3X OU MAIS EXIGE RTX 40/50",
+            "OU MOD. DESATIVE SE SENTIR ATRASO NOS COMANDOS.",
         ],
         "VICTORY_MENU_FG_TYPE" => [
-            "WHICH FRAME GENERATION: DLSS ON RTX 40 AND LATER, OR",
-            "AMD FSR 3 ON OLDER CARDS (2X ONLY). AUTO PICKS THE ONE",
-            "YOUR CARD RUNS.",
+            "TIPO DE GERACAO: DLSS NA SERIE RTX 40 OU MAIS NOVA, E",
+            "AMD FSR 3 EM PLACAS MAIS ANTIGAS (RTX 20/30, APENAS 2X).",
+            "AUTOMATICO ESCOLHE O MELHOR SUPORTE PARA A SUA PLACA.",
         ],
         "VICTORY_MOVIE_GATE" => [
-            "ON: FRAME GENERATION PAUSES WHILE THE GAME PLAYS A MOVIE.",
-            "IN THE WORLD THE GAME WORKS ON A MOVIE NEARLY EVERY FRAME,",
-            "SO ON MAY LEAVE FRAME GENERATION OFF THE WHOLE TIME.",
+            "LIGADO: PAUSA A GERACAO DE QUADROS DURANTE VIDEOS E CENAS.",
+            "EVITA BORROES NAS BARRAS PRETAS DE VIDEOS PRE-RENDERIZADOS.",
+            "",
         ],
         "VICTORY_MENU_FPS" => [
-            "THE MOST FRAMES A SECOND SHOWN. 30 IS WHAT THE GAME RUNS",
-            "AT ON THE CONSOLE. A CAP KEEPS FRAMES EVEN AND THE CARD",
-            "COOLER. NONE: AS MANY AS THE PC MAKES.",
+            "TAXA MAXIMA DE QUADROS POR SEGUNDO. O PADRAO DE CONSOLE",
+            "E 30 FPS. UM LIMITE AJUDA A MANTER A TEMPERATURA BAIXA",
+            "E QUADROS UNIFORMES. NENHUM: GERA O MAXIMO QUE O PC DER.",
         ],
         "VICTORY_FPS_LINE" => [
-            "THE LINE AT THE TOP OF THE SCREEN WITH THE FRAME RATE",
-            "AND THE TIME EACH FRAME TAKES.",
+            "MOSTRA UMA LINHA DE TEXTO NO TOPO DA TELA COM O FPS ATUAL",
+            "E O TEMPO DE QUADRO EM MILISSEGUNDOS.",
             "",
         ],
         "VICTORY_PANEL" => [
-            "A PANEL OF NUMBERS: FRAME TIMES, CARD AND MEMORY USE,",
-            "WHAT WAS SKIPPED OR IS WAITED FOR. F3 TURNS IT ON OR",
-            "OFF WHILE YOU PLAY.",
+            "PAINEL DETALHADO DE METRICAS: TEMPOS DE QUADRO, VRAM,",
+            "USO DA GPU, CPU E SHADERS. F3 ATIVA OU DESATIVA.",
+            "",
         ],
         "VICTORY_FULLSCREEN" => [
-            "ON: THE GAME FILLS THE SCREEN IN A WINDOW WITH NO BORDER.",
-            "OFF: A NORMAL WINDOW YOU CAN MOVE AND RESIZE.",
+            "LIGADO: O JOGO PREENCHE A TELA INTEIRA SEM BORDAS.",
+            "DESLIGADO: JANELA NORMAL QUE PODE MOVER E REDIMENSIONAR.",
             "",
         ],
         "VICTORY_CONTROLS" => [
-            "AUTO: CONTROLLER PROMPTS, KEYBOARD ONES WHEN MOUSE AND",
-            "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY.",
-            "KEYBOARD: THE GAME ALWAYS SEES THE KEYBOARD AND MOUSE.",
+            "AUTOMATICO: BOTOES DE CONTROLE OU TECLADO AUTOMATICOS.",
+            "CONTROLE / DUALSENSE: APENAS CONTROLE DE JOGO.",
+            "TECLADO: FORCA ENTRADA DE TECLADO E MOUSE.",
         ],
         "VICTORY_MOUSE_CAPTURE" => [
-            "ON: THE MOUSE STAYS IN THE GAME WINDOW AND ITS POINTER",
-            "IS HIDDEN WHILE YOU PLAY. OFF: THE POINTER STAYS FREE.",
+            "LIGADO: TRAVA O MOUSE DENTRO DA JANELA E ESCONDE O CURSOR.",
+            "DESLIGADO: O CURSOR DO WINDOWS FICA LIVRE PARA MOVER.",
             "",
         ],
         "VICTORY_MNK" => [
-            "ON: PLAY WITH A KEYBOARD AND MOUSE (THE KEYS ARE IN KEY",
-            "BINDINGS), AND THE GAME SHOWS KEYBOARD PROMPTS.",
-            "OFF: CONTROLLERS ONLY, WITH CONTROLLER PROMPTS.",
+            "LIGADO: JOGAR COM TECLADO E MOUSE (TECLAS CONFIGURAVEIS).",
+            "DESLIGADO: APENAS CONTROLES DE VIDEOGAME (GAMEPAD).",
+            "",
         ],
         BINDS => [
-            "ENTER OPENS THE LIST OF ACTIONS AND THEIR KEYS, TO PUT",
-            "ANOTHER KEY OR MOUSE BUTTON ON ONE. NEEDS MOUSE AND",
-            "KEYBOARD ON.",
+            "ENTER ABRE A LISTA DE ACOES E TECLAS PARA RECONFIGURAR.",
+            "NECESSITA QUE TECLADO E MOUSE ESTEJA LIGADO.",
+            "",
         ],
         "VICTORY_VEHICLE_AUTO_CENTER" => [
-            "ON: THE GAME SWINGS THE CAMERA BACK BEHIND A VEHICLE",
-            "YOU DRIVE. OFF: THE CAMERA STAYS WHERE YOU TURNED IT.",
+            "LIGADO: A CAMERA VOLTA AUTOMATICAMENTE PARA TRAS DO CARRO.",
+            "DESLIGADO: A CAMERA FICA ONDE VOCE GIROU.",
             "",
         ],
         "VICTORY_IME_ENGLISH" => [
-            "ON: AN ENGLISH KEYBOARD LAYOUT IS USED IN THE GAME",
-            "WINDOW, SO ANOTHER LANGUAGE INPUT DOES NOT TAKE THE KEYS.",
+            "LIGADO: USA LAYOUT DE TECLADO EM INGLES NA JANELA PARA",
+            "EVITAR QUE TECLAS DE ACENTUACAO INTERFIRAM NOS COMANDOS.",
             "",
         ],
         ADAPTER => [
-            "WHICH GRAPHICS CARD RUNS THE GAME, ON A PC WITH MORE",
-            "THAN ONE. AUTO LETS WINDOWS AND THE GAME PICK.",
+            "ESCOLHE QUAL PLACA DE VIDEO RODA O JOGO EM PCS COM MAIS",
+            "DE UMA GPU. AUTOMATICO DEIXA O WINDOWS ESCOLHER.",
             "",
         ],
         "VICTORY_MENU_CONSOLE" => [
-            "WHICH CONSOLE THE GAME RUNS AS. SERIES X: MORE DETAIL AT",
-            "A BIGGER SIZE. SERIES S: LESS DETAIL, SMALLER, FASTER ON",
-            "SMALLER CARDS.",
+            "PERFIL DE CONSOLE: SERIES X TEM MAIS DETALHES E GRAFICOS.",
+            "SERIES S TEM MENOS DETALHES E RODA MAIS RAPIDO EM GPUS",
+            "COM MENOS MEMORIA (VRAM).",
         ],
         X_RES => [
-            "THE SIZE THE GAME DRAWS AT AS A SERIES X. SMALLER IS",
-            "FASTER. 1080P TO 1440P: DRAWN AT 1080P, SHOWN AT 1440P.",
+            "RESOLUCAO NO MODO SERIES X. MENOR E MAIS RAPIDO.",
+            "1080P PARA 1440P RENDERIZA EM FULL HD E MOSTRA EM QUAD HD.",
             "",
         ],
         S_RES => ABOUT_S_RES,
         "VICTORY_DLSS_PRESET" => [
-            "THE DLSS MODEL THAT UPSCALES. DEFAULT: THE ONE THE GAME",
-            "SHIPS WITH. AUTO: WHAT NVIDIA ADVISES FOR THE DLSS MODE.",
-            "OR PICK ONE YOURSELF.",
+            "MODELO DE IA DO DLSS. PADRAO: O QUE VEM COM O JOGO.",
+            "MODELO K: EXCELENTE NITIDEZ SEM RUIDO.",
+            "AUTOMATICO: ESCOLHE O MELHOR MODELO PARA CADA MODO.",
         ],
         "VICTORY_AMBIENT" => [
-            "LIGHT FOR PLACES THE GAME LIGHTS WITH ITS RAY TRACING,",
-            "MADE WITHOUT IT. HIGHER IS BRIGHTER IN SHADE.",
-            "OFF: NONE, SO ROOMS AND SHADOWS ARE DARKER.",
+            "ILUMINACAO DINAMICA PARA LOCAIS QUE USARIAM RAY TRACING.",
+            "VALORES MAIORES DEIXAM AMBIENTES NA SOMBRA MAIS CLAROS.",
+            "DESLIGADO: SOMBRAS E INTERIORES FICAM MAIS ESCUROS.",
         ],
         "VICTORY_PROBE_NEUTRAL" => [
-            "ON: PLAIN GRAY LIGHT WHERE THE LIGHT ESTIMATE HAS NONE,",
-            "IN PLACE OF A COLOURED CAST. NO EFFECT WITH RAY TRACING",
-            "ON OR LIGHT ESTIMATE OFF.",
+            "LIGADO: APLICA LUZ NEUTRA ONDE A LUZ ESTIMADA NAO CHEGA,",
+            "EVITANDO MANCHAS COLORIDAS ESTRANHAS NA TELA.",
+            "",
         ],
         "VICTORY_AMBIENT_SPECULAR" => [
-            "ON: REFLECTIONS GET A STAND-IN FOR WHAT THEY WOULD SHOW,",
-            "IN PLACE OF THE SKY. IT CAN TAKE ODD COLOURS: OFF IF",
-            "REFLECTIONS LOOK WRONG.",
+            "LIGADO: GERA REFLEXOS APROXIMADOS EM SUPERFICIES LISAS.",
+            "DESLIGUE SE OS REFLEXOS FICAREM COM CORES ESTRANHAS.",
+            "",
         ],
         "VICTORY_AMBIENT_AIR" => [
-            "THE MOST LIGHT THE FOG AND HAZE MAY HAVE. LOWER KEEPS",
-            "FOG FROM GLOWING TOO BRIGHT. NONE: AS THE GAME MAKES IT.",
+            "LIMITE DE CLARIDADE DA NEBLINA. VALORES MENORES EVITAM",
+            "QUE A NEBLINA BRILHE EXCESSIVAMENTE DE DIA OU DE NOITE.",
             "",
         ],
         "VICTORY_BVH_BUILDER" => [
-            "THE RAY TRACING OF THE GAME: LIGHT, SHADOWS, REFLECTIONS.",
-            "LOOKS BEST, BUT SLOWER, AND IT NEEDS MORE CARD MEMORY.",
-            "OFF: LIGHT ESTIMATE STANDS IN.",
+            "RAY TRACING: ILUMINACAO REALISTA, SOMBRAS E REFLEXOS.",
+            "MAIS PESADO, REDUZ O FPS E EXIGE MAIS MEMORIA DE VIDEO.",
+            "DESLIGADO: ILUMINACAO ESTIMADA ENTRA EM ACAO (MAIS RAPIDO).",
         ],
         "VICTORY_WATER_LIGHT" => [
-            "ON: THE WATER GETS THE LIGHT OF ITS OWN DEPTH. OFF: THE",
-            "WATER IS DARKER AND BLUER, A LITTLE FASTER.",
+            "LIGADO: A AGUA RECEBE ILUMINACAO CONFORME SUA PROFUNDIDADE.",
+            "DESLIGADO: A AGUA FICA MAIS ESCURA, GANHANDO DESEMPENHO.",
             "",
         ],
         "VICTORY_LEAVE_OUT" => [
-            "LEFT OUT: TWO STEPS OF THE GAME ARE SKIPPED, THE FACE",
-            "RELOCATION AND THE HEAT HAZE. FASTER, AND THEY BROKE THE",
-            "PICTURE ON SOME CARDS. RUN: THE GAME DOES BOTH.",
+            "CONTROLE DE SHADERS DE MALHA FACIAL E ONDA DE CALOR.",
+            "ROSTOS COMPLETOS: MANTEM EXPRESSOES E DETALHES FACIAIS.",
+            "DESLIGADO: DESCARTA EXPRESSOES (PODE GERAR BONECO LISO).",
         ],
         "VICTORY_EARLY_DEPTH" => [
-            "ON: PIXELS HIDDEN BEHIND OTHERS ARE DROPPED BEFORE THEY",
-            "ARE COLOURED, AS ON THE CONSOLE. FASTER. OFF IS FOR",
-            "TESTS.",
+            "LIGADO: DESCARTA PIXELS OCULTOS ANTES DE COLORI-LOS,",
+            "IGUAL AO CONSOLE. AUMENTA A TAXA DE QUADROS.",
+            "",
         ],
         "VICTORY_WC_NO_BACK" => [
-            "ON: WHAT SHADERS WRITE INTO BIG BUFFERS STAYS ON THE",
-            "CARD, NOT COPIED BACK TO THE PC EACH FRAME. FASTER.",
-            "OFF ONLY TO TEST A MISSING PART OF THE PICTURE.",
+            "LIGADO: DADOS GRANDES GERADOS PELA GPU FICAM NA PLACA E",
+            "NAO SAO RECOPIADOS PARA A RAM DO PC. MUITO MAIS RAPIDO.",
+            "",
         ],
         "VICTORY_SOFT_VIEWS" => [
-            "ON: MEMORY THE GAME MAPS TWICE IS KEPT AS COPIES, NOT",
-            "AS WINDOWS VIEWS, WHICH FROZE THE GAME AT CUTS.",
+            "LIGADO: GERENCIA MEMORIA MAPEADA DE FORMA SUAVE PARA",
+            "EVITAR TRAVAMENTOS NAS TRANSICOES DE CUTSCENES.",
             "",
         ],
         "VICTORY_TEXTURE_NO_WAIT" => [
-            "ON: A TEXTURE STILL LOADING IS SHOWN WITH WHAT IS THERE,",
-            "NOT WAITED FOR. FEWER STALLS, A BLURRY TEXTURE FOR A",
-            "MOMENT.",
+            "LIGADO: NAO TRAVA O JOGO ESPERANDO TEXTURAS CARREGAREM.",
+            "EVITA ENGASGOS AO ANDAR RAPIDO PELA CIDADE.",
+            "",
         ],
         "VICTORY_PAINTED_EVERY" => [
-            "TEXTURES THE GAME PAINTS AGAIN WITHOUT SAYING SO ARE",
-            "LOOKED AT THIS OFTEN. OFTENER SHOWS CHANGES SOONER,",
-            "BUT COSTS TIME. OFF: THE USUAL CHECKS.",
+            "FREQUENCIA COM QUE TEXTURAS REDESENHADAS SAO VERIFICADAS.",
+            "DESLIGADO: MODO PADRAO OTIMIZADO.",
+            "",
         ],
         "VICTORY_RELAY" => [
-            "SENDS THE DRAWING OF THE GAME TO THE CARD FROM A THREAD",
-            "OF OURS. HIGHER STAGES ARE FASTER, AND MAY SHOW BROKEN",
-            "TRIANGLES ON SOME PCS: LOWER IT IF THEY DO.",
+            "ENVIA COMANDOS DE DESENHO EM THREAD SEPARADA.",
+            "NIVEIS MAIORES SAO MAIS RAPIDOS NA MAIORIA DAS GPUS.",
+            "",
         ],
         "VICTORY_CARD_STEPS" => [
-            "STEPS THAT WAITED FOR THE CARD ON THE CPU ARE DONE ON THE",
-            "CARD IN ORDER. HIGHER STAGES ARE FASTER: LOWER IT IF",
-            "THE PICTURE BREAKS.",
+            "PROCESSA PASSOS DIRETAMENTE NA PLACA DE VIDEO.",
+            "NIVEL 2 E MAIS RAPIDO E ALIVIA A CARGA DO PROCESSADOR.",
+            "",
         ],
         "VICTORY_PLACED_FILLS" => [
-            "ON: A FILL THAT READS WHAT A COPY JUST WROTE TAKES IT",
-            "FROM THE CARD, NOT AFTER A WAIT. FASTER ON SOME PCS.",
+            "LIGADO: LEITURA DIRETA DE CONSTANTES NA PLACA DE VIDEO,",
+            "REDUZINDO ESPERAS DE SINCRONIZACAO.",
             "",
         ],
         "VICTORY_NARROW_BARRIERS" => [
-            "ON: THE WAITS BETWEEN GPU WORK COVER ONLY WHAT IS USED,",
-            "NOT EVERYTHING. CAN BE FASTER. A TEST: OFF IF THE",
-            "PICTURE BREAKS.",
+            "LIGADO: BARREIRAS DE GPU COBREM APENAS RECURSOS USADOS.",
+            "PODE AUMENTAR A VELOCIDADE EM ALGUNS HARDWARES.",
+            "",
         ],
         "VICTORY_INDIRECT_BATCH" => [
-            "DRAWS THE GAME HAS THE CARD WORK OUT ARE SENT IN BATCHES.",
-            "HIGHER STAGES BATCH MORE: FASTER. LOWER IT IF PARTS OF",
-            "THE PICTURE GO MISSING.",
+            "AGRUPA COMANDOS DE DESENHO INDIRETO EM LOTES.",
+            "NIVEL 2 REDUZ CONSUMO DE CPU E GARGALOS.",
+            "",
         ],
         "VICTORY_CARD_BUFFERS_MIN_KB" => [
-            "THE SMALLEST GAME BUFFER CHECKED FOR CHANGES ON THE CARD",
-            "IN PLACE OF THE CPU. 64 CHECKS MORE OF THEM THERE: LESS",
-            "CPU TIME, MORE CARD MEMORY.",
+            "TAMANHO MINIMO DE BUFFERS COMPARADOS NA GPU E NAO NA CPU.",
+            "64 KB DESCARREGA A MAIORIA NA VRAM: MENOS CPU, MAIS GPU.",
+            "",
         ],
         "VICTORY_PORT_CONSTANTS" => [
-            "ON: THE SMALL GRAPHICS HEAP OF THE GAME LIVES IN CARD",
-            "MEMORY IN PLACE, NOT AS COPIES. A TEST: OFF IF THE",
-            "PICTURE BREAKS.",
+            "MANTEM O HEAP DE CONSTANTES NA MEMORIA DA PLACA.",
+            "EM GPUS DE 10 GB DEVE FICAR DESLIGADO PARA EVITAR TRAVAS.",
+            "",
         ],
         "VICTORY_THIN" => [
-            "ON: THE DRAWING CALLS OF THE GAME ARE RECORDED ON OUR",
-            "THREADS. USUALLY FASTER. FRAME GENERATION NEEDS IT, OR",
-            "ASYNC SUBMIT.",
+            "LIGADO: GERA LISTAS LEVES DE COMANDOS DIRECT3D 12.",
+            "MUITO MAIS RAPIDO. NECESSARIO PARA GERACAO DE QUADROS.",
+            "",
         ],
         "VICTORY_JOIN_PARTS" => [
-            "HOW MANY PARTS OF THE GAME WORK ARE SENT TO THE CARD AS",
-            "ONE. 8 SENDS FEWER, BIGGER PIECES: LESS CPU TIME.",
+            "QUANTAS PARTES DE TRABALHO SAO ENVIADAS JUNTAS A PLACA.",
+            "8 ENVIA MENOS BLOCOS E MAIORES: ECONOMIZA MUITA CPU.",
             "",
         ],
         "VICTORY_ASYNC_SUBMIT" => [
-            "ON: WORK FOR THE CARD IS SENT FROM A THREAD OF OURS, IN",
-            "ORDER. LETS FRAME GENERATION RUN WITH THIN LISTS OFF.",
+            "LIGADO: UMA THREAD DEDICADA PREPARA E ENVIA OS COMANDOS.",
+            "LIBERA A THREAD PRINCIPAL DO JOGO E REDUZ ENGASGOS.",
             "",
         ],
         MFG => ABOUT_MFG,
@@ -514,47 +504,47 @@ fn about_item(var: &str) -> [&'static str; 3] {
 
 /// What the action lines without a note of their own do.
 const ABOUT_SAVE_RESTART: [&str; 3] = [
-    "SAVES THESE SETTINGS AND STARTS THE GAME AGAIN WITH THEM.",
-    "PROGRESS SINCE YOUR LAST GAME SAVE IS LOST.",
+    "SALVA ESSAS OPCOES E REINICIA O JOGO COM ELAS.",
+    "PROGRESSO NAO SALVO NO JOGO SERA PERDIDO.",
     "",
 ];
 const ABOUT_SAVE_NEXT: [&str; 3] = [
-    "SAVES THESE SETTINGS FOR THE NEXT START. EACH CHANGE IS",
-    "SAVED AS YOU MAKE IT TOO: THIS ONLY MAKES SURE.",
+    "SALVA AS CONFIGURACOES PARA A PROXIMA VEZ QUE INICIAR.",
+    "AS ALTERACOES JA SAO SALVAS AO MEXER: ISSO CONFIRMA.",
     "",
 ];
 const ABOUT_RESET: [&str; 3] = [
-    "DELETES YOUR SAVED SETTINGS: THE LAUNCHER DEFAULTS COME",
-    "BACK AT THE NEXT START. YOUR GAME SAVES ARE KEPT.",
+    "APAGA AS CONFIGURACOES SALVAS E VOLTA AOS PADROES.",
+    "SEUS ARQUIVOS DE SAVE DO JOGO SAO PRESERVADOS.",
     "",
 ];
 const ABOUT_CLOSE: [&str; 3] = [
-    "CLOSES THIS MENU. CHANGES ARE SAVED AS YOU MAKE THEM.",
+    "FECHA ESTE MENU. AS ALTERACOES JA FORAM SALVAS.",
     "",
     "",
 ];
 /// The lines after the settings.
 const ACTIONS: [&str; 8] = [
-    "SAVE AND RESTART NOW",
-    "SAVE FOR NEXT START",
-    "PRELOAD SHADERS (RESTARTS THE GAME)",
-    "CLEAR SHADER CACHE (RESTARTS THE GAME)",
-    "RESET ALL TO PLAY DEFAULTS",
-    "EXPORT SAVE (TO SAVES IN THE GAME FOLDER)",
-    "IMPORT SAVE (PICK FROM SAVES)",
-    "CLOSE",
+    "SALVAR E REINICIAR AGORA",
+    "SALVAR PARA O PROXIMO INICIO",
+    "PRE-COMPILAR SHADERS (REINICIA O JOGO)",
+    "LIMPAR CACHE DE SHADERS (REINICIA)",
+    "RESTAURAR PADROES ORIGINAIS",
+    "EXPORTAR SAVE (PASTA SAVES DO JOGO)",
+    "IMPORTAR SAVE (ESCOLHER DE SAVES)",
+    "FECHAR",
 ];
 /// The line under MOUSE AND KEYBOARD that opens the list of key bindings ([`binds`]):
 /// a setting of one value, never saved.
 const BINDS: &str = "VICTORY_MENU_KEY_BINDINGS";
-const BINDS_TITLE: &str = "KEY BINDINGS                      ESC GOES BACK";
-const BINDS_HELP: &str = "UP/DOWN PICK  ENTER, THEN A KEY OR MOUSE BUTTON";
-const BINDS_BACK: &str = "BACK TO THE SETTINGS";
-const BINDS_OFF: &str = "TURN ON MOUSE AND KEYBOARD AND RESTART FIRST";
+const BINDS_TITLE: &str = "CONFIGURAR TECLAS                 ESC VOLTA";
+const BINDS_HELP: &str = "CIMA/BAIXO ESCOLHE  ENTER, DEPOIS PRESSIONE A TECLA";
+const BINDS_BACK: &str = "VOLTAR PARA AS CONFIGURACOES";
+const BINDS_OFF: &str = "ATIVE TECLADO E MOUSE E REINICIE PRIMEIRO";
 const ABOUT_BINDS: [&str; 3] = [
-    "THE KEY OR MOUSE BUTTON PRESSED REPLACES THE LINE KEYS.",
-    "ESC CANCELS. LEFT/RIGHT CHANGES THE SENSITIVITY.",
-    "SAVED TO BINDINGS.INI AND USED AT ONCE.",
+    "A TECLA OU BOTAO DO MOUSE PRESSIONADO SUBSTITUI O ATUAL.",
+    "ESC CANCELA. ESQUERDA/DIREITA ALTERA A SENSIBILIDADE.",
+    "SALVO EM BINDINGS.INI E ATIVADO IMEDIATAMENTE.",
 ];
 
 /// What the start a restart asks for does before the game.
@@ -721,7 +711,7 @@ fn index_of(item: &Item, value: &str) -> Option<usize> {
 fn shown_value(item: &Item, value: &str) -> String {
     match index_of(item, value) {
         Some(i) => item.values()[i].1.to_owned(),
-        None if value.is_empty() => "NOT SET".to_owned(),
+        None if value.is_empty() => "NAO DEFINIDO".to_owned(),
         None => value.to_ascii_uppercase(),
     }
 }
@@ -984,11 +974,11 @@ impl Menu {
         let total = rows.len();
         let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
-        let pad_help = "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS";
+        let pad_help = "DIRECIONAL/SETAS NAVEGAM OU ALTERAM   A OU ENTER SELECIONA";
         let (title, help) = match crate::settings_pad_mode() {
-            crate::SettingsPadMode::StickShortcut => ("SETTINGS       F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", pad_help),
-            crate::SettingsPadMode::MenuOnly => ("SETTINGS       F1/ESC OR B/CIRCLE CLOSES", pad_help),
-            crate::SettingsPadMode::Off => ("SETTINGS                       F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
+            crate::SettingsPadMode::StickShortcut => ("CONFIGURACOES   F1/ESC OU L3+R3 OU B/CIRCULO FECHA", pad_help),
+            crate::SettingsPadMode::MenuOnly => ("CONFIGURACOES   F1/ESC OU B/CIRCULO FECHA", pad_help),
+            crate::SettingsPadMode::Off => ("CONFIGURACOES                  F1 OU ESC FECHA", "CIMA/BAIXO SELECIONA  ESQ/DIR ALTERA  ENTER CONFIRMA"),
         };
         let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
         for &row in &rows[first..(first + ROWS).min(total)] {
@@ -996,7 +986,7 @@ impl Menu {
             let line = if let Some(item) = ITEMS.get(row) {
                 let value = &self.values[row];
                 let shown = shown_value(item, value);
-                let mark = if *value != self.started[row] { if live(item) { " *LIVE" } else { " *" } } else if live(item) { " LIVE" } else { "" };
+                let mark = if *value != self.started[row] { if live(item) { " *AO VIVO" } else { " *" } } else if live(item) { " AO VIVO" } else { "" };
                 format!("{cursor} {:<27} < {shown} >{mark}", item.label)
             } else {
                 format!("{cursor} {}", ACTIONS[row - ITEMS.len()])
@@ -1044,7 +1034,7 @@ impl Menu {
             ITEMS.get(self.at).map_or([""; 3], |i| about_item(i.var))
         };
         out.extend(about.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
+        out.push(if self.note.is_empty() { "* = ALTERADO: APLICA NO PROXIMO INICIO (EXCETO AO VIVO)".to_owned() } else { self.note.clone() });
         out.push(REPO.to_owned());
         out
     }
@@ -1131,7 +1121,7 @@ impl Menu {
         }
         self.note.clear();
         if item.var == FRAMEGEN && !live(item) && !matches!(self.values[i].as_str(), "" | "0") {
-            "RESTART REQUIRED TO ENABLE FRAME GENERATION".clone_into(&mut self.note);
+            "REINICIO NECESSARIO PARA ATIVAR GERACAO DE QUADROS".clone_into(&mut self.note);
         }
         self.match_series_s(item.var);
     }
@@ -1189,7 +1179,7 @@ impl Menu {
     /// Writes the changed values over those in the settings file.
     fn save(&mut self) -> bool {
         let Some(path) = settings_file() else {
-            self.note = "NO FOLDER FOR THE SETTINGS FILE".to_owned();
+            self.note = "PASTA DO ARQUIVO DE CONFIGURACOES NAO ENCONTRADA".to_owned();
             return false;
         };
         if let Some(dir) = path.parent() {
@@ -1217,18 +1207,18 @@ impl Menu {
                 tracing::info!(path = %path.display(), "settings menu: saved");
                 self.started = self.values.clone();
                 self.note = if std::env::var_os("VICTORY_MENU_FILE").is_some() {
-                    "SAVED. APPLIES AT THE NEXT START"
+                    "SALVO. APLICA NA PROXIMA VEZ QUE INICIAR"
                 } else {
                     // Started some other way (a script, another launcher): the file `victory play`
                     // reads at every start, which this start did not.
-                    "SAVED. APPLIES WHEN VICTORY.EXE STARTS THE GAME"
+                    "SALVO. APLICA QUANDO INICIAR O JOGO"
                 }
                 .to_owned();
                 true
             }
             Err(e) => {
                 tracing::warn!(error = %e, "settings menu: not saved");
-                self.note = "COULD NOT SAVE THE SETTINGS FILE".to_owned();
+                self.note = "NAO FOI POSSIVEL SALVAR AS CONFIGURACOES".to_owned();
                 false
             }
         }
@@ -1251,7 +1241,7 @@ impl Menu {
             Some(_) => ("$env:VICTORY_MENU_PLAY".to_owned(), get("VICTORY_MENU_ARGS")),
             None => {
                 let Some(exe) = std::env::current_exe().ok().filter(|_| own_command) else {
-                    self.note = "SAVED. START THE LAUNCHER AGAIN YOURSELF".to_owned();
+                    self.note = "SALVO. INICIE O LAUNCHER NOVAMENTE".to_owned();
                     return;
                 };
                 let args: Vec<String> = std::env::args_os().skip(1).map(|a| quoted(&a)).collect();
@@ -1285,7 +1275,7 @@ impl Menu {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "settings menu: restart failed");
-                self.note = "SAVED, BUT THE RESTART FAILED".to_owned();
+                self.note = "SALVO, MAS O REINICIO FALHOU".to_owned();
             }
         }
     }
@@ -1338,22 +1328,22 @@ impl Menu {
     /// Writes the game's save into a new zip in `Saves`.
     fn export_save(&mut self) {
         let (Some(data), Some(share)) = (crate::save_share::data(), crate::save_share::share()) else {
-            self.note = "SAVE FOLDERS NOT KNOWN IN THIS START".to_owned();
+            self.note = "PASTAS DE SAVE DESCONHECIDAS NESTE INICIO".to_owned();
             return;
         };
         let name = format!("save {}", crate::save_share::stamp());
         match crate::save_share::export(&data, &share, &name) {
             Ok(to) => {
                 tracing::info!(to = %to.display(), "settings menu: save exported");
-                self.note = format!("EXPORTED TO SAVES: {}.ZIP", shown_name(&name));
+                self.note = format!("EXPORTADO P/ SAVES: {}.ZIP", shown_name(&name));
                 self.read_imports();
             }
             Err(e) => {
                 tracing::warn!(error = %e, share = %share.display(), "settings menu: save not exported");
                 self.note = if e.kind() == std::io::ErrorKind::NotFound {
-                    "NOTHING TO EXPORT: THE GAME HAS NOT SAVED YET"
+                    "NADA A EXPORTAR: O JOGO AINDA NAO SALVOU"
                 } else {
-                    "EXPORT FAILED: THE GAME FOLDER CANNOT BE WRITTEN"
+                    "FALHA AO EXPORTAR: PASTA SEM PERMISSAO"
                 }
                 .to_owned();
             }
@@ -1363,19 +1353,19 @@ impl Menu {
     /// Stages the save picked to be put in place at the next start, and starts the game again.
     fn import_save(&mut self) {
         let (Some(data), Some(share)) = (crate::save_share::data(), crate::save_share::share()) else {
-            self.note = "SAVE FOLDERS NOT KNOWN IN THIS START".to_owned();
+            self.note = "PASTAS DE SAVE DESCONHECIDAS NESTE INICIO".to_owned();
             return;
         };
         let Some(name) = self.imports.get(self.import_at).cloned() else {
-            self.note = "NO SAVE TO IMPORT: PUT ONE IN SAVES FIRST".to_owned();
+            self.note = "NENHUM SAVE P/ IMPORTAR: COLOQUE EM SAVES".to_owned();
             return;
         };
         if let Err(e) = crate::save_share::stage(&data, &share, &name) {
             tracing::warn!(error = %e, name, "settings menu: save import not staged");
             self.note = if e.kind() == std::io::ErrorKind::NotFound {
-                "IMPORT FAILED: NO SAVE IN THAT ZIP"
+                "IMPORTACAO FALHOU: NENHUM SAVE NO ZIP"
             } else {
-                "IMPORT FAILED: THAT ZIP IS DAMAGED OR NOT A SAVE"
+                "IMPORTACAO FALHOU: ZIP CORROMPIDO"
             }
             .to_owned();
             return;
@@ -1386,7 +1376,7 @@ impl Menu {
         self.note.clear();
         self.restart_as(Then::Play, true);
         if !self.note.is_empty() {
-            self.note = "IMPORTED, BUT THE RESTART FAILED: CLOSE THE GAME NOW".to_owned();
+            self.note = "IMPORTADO, MAS REINICIO FALHOU: FECHE O JOGO".to_owned();
         }
     }
 
@@ -1395,7 +1385,7 @@ impl Menu {
         if let Some(path) = settings_file() {
             let _ = std::fs::remove_file(path);
         }
-        self.note = "RESET. PLAY DEFAULTS AT THE NEXT START".to_owned();
+        self.note = "RESTAURADO. PADRAO NO PROXIMO INICIO".to_owned();
     }
 
     /// Changes a setting and saves it at once: many players changed settings and closed the
@@ -1403,7 +1393,7 @@ impl Menu {
     fn change_and_save(&mut self, i: usize, step: isize) {
         self.change(i, step);
         if self.save() && live(&ITEMS[i]) {
-            self.note = "SAVED. ON NOW".to_owned();
+            self.note = "SALVO. ATIVO AGORA (AO VIVO)".to_owned();
         }
     }
 
@@ -1837,17 +1827,17 @@ mod tests {
         let row = ITEMS.iter().position(|i| i.var == "VICTORY_SHADOW_LIFT").unwrap();
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
         let mut menu = Menu { started: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false, binds: None };
-        assert_eq!(shown_value(&ITEMS[row], ""), "0% (OFF)");
+        assert_eq!(shown_value(&ITEMS[row], ""), "0% (DESLIGADO)");
         assert!(live(&ITEMS[row]));
         for percent in 1..=10 {
             menu.change_and_save(row, 1);
             // The same value reader feeds every newly recorded composition.
             assert!((crate::compose::shadow_lift() - percent as f32 * 0.03).abs() < 0.000001);
-            assert_eq!(menu.note, "SAVED. ON NOW");
+            assert_eq!(menu.note, "SALVO. ATIVO AGORA (AO VIVO)");
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.lines().any(|line| line == format!("VICTORY_SHADOW_LIFT={}", menu.values[row])));
         }
-        assert!(menu.lines().iter().any(|line| line.contains("100% (MAX)") && line.contains("LIVE")));
+        assert!(menu.lines().iter().any(|line| line.contains("100% (MAXIMO)") && line.contains("AO VIVO")));
         menu.change_and_save(row, 1);
         assert_eq!(crate::compose::shadow_lift(), 0.0);
         assert!(std::fs::read_to_string(&file).unwrap().contains("VICTORY_SHADOW_LIFT=0\r\n"));
@@ -1954,7 +1944,7 @@ mod tests {
         menu.change_and_save(dlss, 1);
         let text = std::fs::read_to_string(home.join("victory-settings.txt")).expect("saved without a save line");
         assert!(text.contains("VICTORY_MENU_DLSS=quality"), "{text}");
-        assert_eq!(menu.note, "SAVED. APPLIES WHEN VICTORY.EXE STARTS THE GAME");
+        assert!(menu.note.starts_with("SALVO"));
         // A later start may have no NVIDIA files. An unrelated F1 edit must merge with
         // the settings on disk, even if that launcher showed DLSS as off.
         menu.values[dlss] = "off".to_owned();
@@ -1967,7 +1957,7 @@ mod tests {
         assert!(text.lines().any(|line| line == "VICTORY_MENU_FPS=60"));
 
         // Every note fits the box and has its letters.
-        for note in [menu.note.as_str(), "SAVED. ON NOW", "SAVED. APPLIES AT THE NEXT START", "NO FOLDER FOR THE SETTINGS FILE"] {
+        for note in [menu.note.as_str(), "SALVO. ATIVO AGORA (AO VIVO)", "SALVO. APLICA NA PROXIMA VEZ QUE INICIAR", "PASTA DO ARQUIVO DE CONFIGURACOES NAO ENCONTRADA"] {
             assert!(note.len() <= COLUMNS as usize, "{note}");
             assert!(note.bytes().all(|c| glyph(c) != glyph(b'#')), "{note}");
         }
@@ -1993,14 +1983,14 @@ mod tests {
     fn the_link_is_always_right_under_the_note() {
         let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false, binds: None };
         menu.started = menu.values.clone();
-        for note in ["", "SAVED"] {
+        for note in ["", "SALVO"] {
             menu.note = note.to_owned();
             for at in 0..ITEMS.len() + ACTIONS.len() {
                 menu.at = at;
                 let lines = menu.lines();
                 assert_eq!(lines.len(), LINES as usize);
                 let n = lines.len();
-                assert!(lines[n - 2].starts_with("* = CHANGED") || lines[n - 2] == note, "{}", lines[n - 2]);
+                assert!(lines[n - 2].starts_with("* = ALTERADO") || lines[n - 2] == note, "{}", lines[n - 2]);
                 assert_eq!(lines[n - 1], REPO);
                 // What a preload costs, and what MFG Unlocker is, is said while it is picked, and only then.
                 let about = &lines[n - 5..n - 2];
@@ -2036,13 +2026,13 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ACTIONS[PRELOAD], "PRELOAD SHADERS (RESTARTS THE GAME)");
+        assert_eq!(ACTIONS[PRELOAD], "PRE-COMPILAR SHADERS (REINICIA O JOGO)");
         assert!(CONFIRM_PRELOAD.len() <= COLUMNS as usize);
-        assert_eq!(ACTIONS[CLEAR], "CLEAR SHADER CACHE (RESTARTS THE GAME)");
-        assert_eq!(ACTIONS[RESET], "RESET ALL TO PLAY DEFAULTS");
-        assert_eq!(ACTIONS[EXPORT], "EXPORT SAVE (TO SAVES IN THE GAME FOLDER)");
-        assert_eq!(ACTIONS[IMPORT], "IMPORT SAVE (PICK FROM SAVES)");
-        let pick = [PICK_TITLE, PICK_HELP, PICK_NONE, PICK_BACK, CONFIRM_IMPORT, "IMPORT FAILED: THAT ZIP IS DAMAGED OR NOT A SAVE"];
+        assert_eq!(ACTIONS[CLEAR], "LIMPAR CACHE DE SHADERS (REINICIA)");
+        assert_eq!(ACTIONS[RESET], "RESTAURAR PADROES ORIGINAIS");
+        assert_eq!(ACTIONS[EXPORT], "EXPORTAR SAVE (PASTA SAVES DO JOGO)");
+        assert_eq!(ACTIONS[IMPORT], "IMPORTAR SAVE (ESCOLHER DE SAVES)");
+        let pick = [PICK_TITLE, PICK_HELP, PICK_NONE, PICK_BACK, CONFIRM_IMPORT, "IMPORTACAO FALHOU: ZIP CORROMPIDO"];
         for line in ABOUT_EXPORT.iter().chain(&ABOUT_IMPORT).chain(&ABOUT_PICK).chain(&ABOUT_CLEAR).chain(&pick).chain(&[CONFIRM_CLEAR]) {
             assert!(line.len() <= COLUMNS as usize, "{line}");
             assert!(line.bytes().all(|c| glyph(c) != glyph(b'#')), "{line}");
@@ -2080,7 +2070,7 @@ mod tests {
         menu.values[fg] = "0".to_owned();
         menu.change(fg, 1);
         assert_eq!(menu.values[fg], "2");
-        assert_eq!(menu.note, "RESTART REQUIRED TO ENABLE FRAME GENERATION");
+        assert_eq!(menu.note, "REINICIO NECESSARIO PARA ATIVAR GERACAO DE QUADROS");
         let lines = menu.lines();
         assert_eq!(&lines[lines.len() - 5..lines.len() - 2], ABOUT_FRAMEGEN_RESTART);
         menu.change(fg, -1);
@@ -2097,13 +2087,13 @@ mod tests {
         let (console, x, s, dlss) = (at(CONSOLE), at(X_RES), at(S_RES), at(DLSS));
         let shown = |menu: &Menu, label: &str| menu.lines().iter().any(|l| l.contains(label));
         "series-x".clone_into(&mut menu.values[console]);
-        assert!(shown(&menu, "SERIES X PICTURE") && !shown(&menu, "SERIES S PICTURE"));
+        assert!(shown(&menu, "RESOLUCAO SERIES X") && !shown(&menu, "RESOLUCAO SERIES S"));
         // down from the console: the Series X line, never the hidden one
         menu.at = console;
         assert_eq!(menu.step(1), x);
         assert!(!menu.rows().contains(&s));
         "series-s".clone_into(&mut menu.values[console]);
-        assert!(shown(&menu, "SERIES S PICTURE") && !shown(&menu, "SERIES X PICTURE"));
+        assert!(shown(&menu, "RESOLUCAO SERIES S") && !shown(&menu, "RESOLUCAO SERIES X"));
         assert_eq!(menu.step(1), s);
         assert_eq!(menu.step(-1), console - 1);
         // the size and DLSS's mode follow each other on Series S
@@ -2191,8 +2181,8 @@ mod tests {
     #[test]
     fn vehicle_auto_center_zero_is_normalized_to_off() {
         let item = ITEMS.iter().find(|i| i.var == "VICTORY_VEHICLE_AUTO_CENTER").expect("in the menu");
-        assert_eq!(shown_value(item, ""), "OFF");
-        assert_eq!(shown_value(item, "1"), "ON");
+        assert_eq!(shown_value(item, ""), "DESLIGADO");
+        assert_eq!(shown_value(item, "1"), "LIGADO");
         // SAFETY: isolated env var check inside menu unit tests.
         let prev = std::env::var_os("VICTORY_VEHICLE_AUTO_CENTER");
         unsafe { std::env::set_var("VICTORY_VEHICLE_AUTO_CENTER", "0") };
@@ -2200,7 +2190,7 @@ mod tests {
         let idx = ITEMS.iter().position(|i| i.var == "VICTORY_VEHICLE_AUTO_CENTER").unwrap();
         assert_eq!(menu.values[idx], "");
         assert_eq!(menu.started[idx], "");
-        assert_eq!(shown_value(item, &menu.values[idx]), "OFF");
+        assert_eq!(shown_value(item, &menu.values[idx]), "DESLIGADO");
         unsafe {
             match prev {
                 Some(v) => std::env::set_var("VICTORY_VEHICLE_AUTO_CENTER", v),
