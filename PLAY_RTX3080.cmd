@@ -9,19 +9,59 @@ if not exist "%GAME%" if exist "%~dp0game_dir.txt" (
 set "PSH=powershell"
 where pwsh >nul 2>nul && set "PSH=pwsh"
 
+set "GPU_NAME=NVIDIA RTX 30 (Auto)"
+set "VRAM_MB=10240"
+for /f "tokens=1,2 delims=," %%A in ('nvidia-smi --query-gpu=name^,memory.total --format=csv^,noheader^,nounits 2^>nul') do (
+    set "GPU_NAME=%%~A"
+    set "VRAM_MB=%%~B"
+)
+set "VRAM_MB=%VRAM_MB: =%"
+
+set "RAM_GB=16"
+for /f %%R in ('%PSH% -NoProfile -Command "[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)" 2^>nul') do set "RAM_GB=%%R"
+
+set "WORKERS=2"
+if %RAM_GB% GEQ 24 set "WORKERS=4"
+
+set "VRAM_TIER=10GB (Padrao RTX 3080)"
+set "ROOM_FG=80"
+set "EVICT_FG_HI=78"
+set "EVICT_FG_LO=71"
+set "ROOM_Q=86"
+set "EVICT_Q_HI=82"
+set "EVICT_Q_LO=75"
+set "ROOM_SX=86"
+set "EVICT_SX_HI=82"
+set "EVICT_SX_LO=75"
+set "EVICT_MB=128"
+
+if %VRAM_MB% GEQ 11776 (
+    set "VRAM_TIER=12GB-16GB+ (Alto Desempenho)"
+    set "ROOM_FG=86"
+    set "EVICT_FG_HI=86"
+    set "EVICT_FG_LO=80"
+    set "ROOM_Q=91"
+    set "EVICT_Q_HI=89"
+    set "EVICT_Q_LO=83"
+    set "ROOM_SX=90"
+    set "EVICT_SX_HI=88"
+    set "EVICT_SX_LO=82"
+    set "EVICT_MB=256"
+)
+
 echo ============================================================================
-echo   GTA VI - Configuracao Otimizada para RTX 3080 (10 GB VRAM / 16 GB RAM)
-echo   Ryzen 7 5700X (16 Threads) ^| VIctory-NVIDIA Base Nova (v26.3)
+echo   GTA VI - Configuracao Otimizada Serie RTX 30 (10 GB a 16 GB+ VRAM)
+echo   VIctory-NVIDIA Base Nova (v26.4 - Auto VRAM + Cores Naturais)
+echo   GPU: %GPU_NAME% (%VRAM_MB% MB) ^| RAM: %RAM_GB% GB
+echo   Perfil Ativo: %VRAM_TIER% ^| Workers: %WORKERS%
 echo ============================================================================
-echo   1. [FLUIDEZ + CORES LIMPA] Base Nova + FSR 3 FG 2x + Cores Naturais
-echo      - Fix travada 500ms: PIPELINE_WORKERS=2 (WORKERS=1 travava todo frame)
-echo      - GPU_DETILE=1 (refreshes cairam para ~8ms) + INDIRECT_MERGE=1
-echo      - AMBIENT 1.6 + AIR 0.05 + SHADE 0.75,0.45 + DLSS Balanced K + FSR 3 FG
-echo   2. [MAXIMA QUALIDADE LIMPA] Base Nova + DLSS Quality K (Sem FG)
-echo      - Mesmo motor novo + WORKERS=2 + GPU_DETILE=1 + DLSS Quality
-echo      - ROOM 86%% + Evict 82/75%% + LEVELS_ON_DEMAND=0
-echo   3. Qualidade Series X (1080p-^>1440p + DLSS Balanced K, sem Frame Gen)
-echo      - Mais pesado na VRAM/RAM (86%% VRAM, pode ter quedas com 16 GB RAM)
+echo   1. [FLUIDEZ + CORES LIMPA] Series S + DLSS Balanced K + FSR 3 FG 2x
+echo      - ROOM %ROOM_FG%%% ^| Evict %EVICT_FG_HI%/%EVICT_FG_LO%%% (%EVICT_MB% MB) ^| GPU_DETILE=1
+echo      - AMBIENT 1.6 + AIR 0.05 + SHADE 0.75,0.45 + INDIRECT_MERGE=1
+echo   2. [MAXIMA QUALIDADE LIMPA] Series S + DLSS Quality K (Sem FG)
+echo      - ROOM %ROOM_Q%%% ^| Evict %EVICT_Q_HI%/%EVICT_Q_LO%%% (%EVICT_MB% MB) ^| Zero artefatos FG
+echo   3. [SERIES X 1080p-^>1440p] DLSS Balanced K (Recomendado p/ 12GB-16GB+ VRAM)
+echo      - ROOM %ROOM_SX%%% ^| Evict %EVICT_SX_HI%/%EVICT_SX_LO%%% (%EVICT_MB% MB) ^| Mais resolucao
 echo   Q. Sair
 echo.
 choice /C 123Q /N /M "Escolha 1, 2, 3 ou Q: "
@@ -32,20 +72,20 @@ if errorlevel 1 goto :seriess_quality
 
 :seriess_quality
 echo.
-echo Iniciando Modo 1 [v26.3 FLUIDEZ+CORES] (WORKERS=2 + GPU_DETILE=1 + INDIRECT_MERGE=1 + FSR 3 FG 2x)...
-%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -SeriesS -Dlss balanced -FrameGen -FgType fsr -Preload -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'; VICTORY_PIPELINE_WORKERS='2'; VICTORY_INDIRECT_MERGE='1'; VICTORY_GPU_DETILE='1'; VICTORY_AMBIENT='1.6'; VICTORY_AMBIENT_AIR='0.05'; VICTORY_AMBIENT_SPECULAR='1'; VICTORY_AMBIENT_SHADE='0.75,0.45'; VICTORY_LEVELS_ON_DEMAND='0'; VICTORY_ALLOCATOR_TRIM='1'; VICTORY_ALLOCATOR_TRIM_S='15'; VICTORY_SLOT_EVICT='1'; VICTORY_SLOT_EVICT_PERCENT='78'; VICTORY_SLOT_EVICT_LOW_PERCENT='71'; VICTORY_SLOT_EVICT_MB='128'; VICTORY_TEXTURE_ROOM_PERCENT='80'; VICTORY_TEXTURE_STAGE_MS='32' }"
+echo Iniciando Modo 1 [v26.4 FLUIDEZ+CORES] (%VRAM_TIER% ^| ROOM %ROOM_FG%%% ^| WORKERS=%WORKERS% + FSR 3 FG 2x)...
+%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -SeriesS -Dlss balanced -FrameGen -FgType fsr -Preload -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'; VICTORY_PIPELINE_WORKERS='%WORKERS%'; VICTORY_INDIRECT_MERGE='1'; VICTORY_GPU_DETILE='1'; VICTORY_AMBIENT='1.6'; VICTORY_AMBIENT_AIR='0.05'; VICTORY_AMBIENT_SPECULAR='1'; VICTORY_AMBIENT_SHADE='0.75,0.45'; VICTORY_LEVELS_ON_DEMAND='0'; VICTORY_ALLOCATOR_TRIM='1'; VICTORY_ALLOCATOR_TRIM_S='15'; VICTORY_SLOT_EVICT='1'; VICTORY_SLOT_EVICT_PERCENT='%EVICT_FG_HI%'; VICTORY_SLOT_EVICT_LOW_PERCENT='%EVICT_FG_LO%'; VICTORY_SLOT_EVICT_MB='%EVICT_MB%'; VICTORY_TEXTURE_ROOM_PERCENT='%ROOM_FG%'; VICTORY_TEXTURE_STAGE_MS='32' }"
 goto :end
 
 :seriess_fg
 echo.
-echo Iniciando Modo 2 [v26.3 MAXIMA QUALIDADE] (WORKERS=2 + GPU_DETILE=1 + INDIRECT_MERGE=1 + DLSS Quality K)...
-%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -SeriesS -Dlss quality -NoFrameGenReady -Preload -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'; VICTORY_PIPELINE_WORKERS='2'; VICTORY_INDIRECT_MERGE='1'; VICTORY_GPU_DETILE='1'; VICTORY_AMBIENT='1.6'; VICTORY_AMBIENT_AIR='0.05'; VICTORY_AMBIENT_SPECULAR='1'; VICTORY_AMBIENT_SHADE='0.75,0.45'; VICTORY_LEVELS_ON_DEMAND='0'; VICTORY_ALLOCATOR_TRIM='1'; VICTORY_ALLOCATOR_TRIM_S='15'; VICTORY_SLOT_EVICT='1'; VICTORY_SLOT_EVICT_PERCENT='82'; VICTORY_SLOT_EVICT_LOW_PERCENT='75'; VICTORY_SLOT_EVICT_MB='128'; VICTORY_TEXTURE_ROOM_PERCENT='86'; VICTORY_TEXTURE_STAGE_MS='32' }"
+echo Iniciando Modo 2 [v26.4 MAXIMA QUALIDADE] (%VRAM_TIER% ^| ROOM %ROOM_Q%%% ^| WORKERS=%WORKERS% + DLSS Quality K)...
+%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -SeriesS -Dlss quality -NoFrameGenReady -Preload -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'; VICTORY_PIPELINE_WORKERS='%WORKERS%'; VICTORY_INDIRECT_MERGE='1'; VICTORY_GPU_DETILE='1'; VICTORY_AMBIENT='1.6'; VICTORY_AMBIENT_AIR='0.05'; VICTORY_AMBIENT_SPECULAR='1'; VICTORY_AMBIENT_SHADE='0.75,0.45'; VICTORY_LEVELS_ON_DEMAND='0'; VICTORY_ALLOCATOR_TRIM='1'; VICTORY_ALLOCATOR_TRIM_S='15'; VICTORY_SLOT_EVICT='1'; VICTORY_SLOT_EVICT_PERCENT='%EVICT_Q_HI%'; VICTORY_SLOT_EVICT_LOW_PERCENT='%EVICT_Q_LO%'; VICTORY_SLOT_EVICT_MB='%EVICT_MB%'; VICTORY_TEXTURE_ROOM_PERCENT='%ROOM_Q%'; VICTORY_TEXTURE_STAGE_MS='32' }"
 goto :end
 
 :seriesx
 echo.
-echo Iniciando Modo 3 [Series X] (1080p-^>1440p + DLSS Balanced K, sem Frame Gen)...
-%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -Res 1080to1440 -Dlss balanced -NoFrameGenReady -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_AMBIENT='2.5'; VICTORY_AMBIENT_ONCE='1'; VICTORY_AMBIENT_FLOOR='3.0'; VICTORY_AMBIENT_AIR='0.00001'; VICTORY_AMBIENT_SPECULAR='0.6'; VICTORY_AMBIENT_SHADE='0.15,0.3'; VICTORY_INDIRECT_MERGE='1'; VICTORY_LEVELS_ON_DEMAND='1'; VICTORY_TEXTURE_ROOM_PERCENT='86'; VICTORY_TEXTURE_STAGE_MS='10'; VICTORY_WAIT_RESIDENT='0'; VICTORY_PLACED_ORDER='1'; VICTORY_THIN_THREADS='12'; VICTORY_UNDER_THREADS='8'; VICTORY_LAND_THREADS='6' }"
+echo Iniciando Modo 3 [v26.4 SERIES X 1080p-^>1440p] (%VRAM_TIER% ^| ROOM %ROOM_SX%%% ^| WORKERS=%WORKERS% + DLSS Balanced K)...
+%PSH% -NoProfile -ExecutionPolicy Bypass -Command "& '%PS1%' -Exe '%GAME%' -Build release -Res 1080to1440 -Dlss balanced -NoFrameGenReady -Preload -More @{ VICTORY_DLSS_PRESET='k'; VICTORY_LEAVE_OUT='02384a60fda6f2d0,731a39171b568298'; VICTORY_PIPELINE_WORKERS='%WORKERS%'; VICTORY_INDIRECT_MERGE='1'; VICTORY_GPU_DETILE='1'; VICTORY_AMBIENT='1.6'; VICTORY_AMBIENT_AIR='0.05'; VICTORY_AMBIENT_SPECULAR='1'; VICTORY_AMBIENT_SHADE='0.75,0.45'; VICTORY_LEVELS_ON_DEMAND='0'; VICTORY_ALLOCATOR_TRIM='1'; VICTORY_ALLOCATOR_TRIM_S='15'; VICTORY_SLOT_EVICT='1'; VICTORY_SLOT_EVICT_PERCENT='%EVICT_SX_HI%'; VICTORY_SLOT_EVICT_LOW_PERCENT='%EVICT_SX_LO%'; VICTORY_SLOT_EVICT_MB='%EVICT_MB%'; VICTORY_TEXTURE_ROOM_PERCENT='%ROOM_SX%'; VICTORY_TEXTURE_STAGE_MS='32' }"
 
 :end
 if errorlevel 1 (

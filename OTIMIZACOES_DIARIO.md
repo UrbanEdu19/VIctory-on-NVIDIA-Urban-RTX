@@ -574,3 +574,16 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
   - `procmem` mostrou `33097 MB committed` e `297–433 MB` livres no PC, causando `160` falhas `0x8007000e` em mesh pipelines por limite de Commit Memory do Windows em 16 GB RAM.
 - **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
   - Restaurado **`VICTORY_PIPELINE_WORKERS='2'`** (que deu `56–61 ms` median na v26.1), mantendo **`VICTORY_GPU_DETILE='1'`** e **`VICTORY_INDIRECT_MERGE='1'`**.
+
+
+---
+
+## v26.4 — Suporte Automático Série RTX 30 (10 GB até 16 GB+ VRAM e RAM >= 24 GB) (2026-11-30)
+
+- **Motivação:** Evitar que usuários com placas RTX 30 de **12 GB ou 16 GB+ VRAM** fiquem limitados aos percentuais conservadores da RTX 3080 (10 GB), mantendo exatamente os mesmos limites seguros para quem tem 10 GB.
+- **Mudanças aplicadas em [PLAY_RTX3080.cmd](file:///C:/Users/Admin/Desktop/GTA/GTA6.Xbox.v1.0.2.1-CYBERLEEK/PLAY_RTX3080.cmd):**
+  - Detecção automática da GPU e VRAM real via `nvidia-smi --query-gpu=name,memory.total` (com fallback para `10240 MB`):
+    - **Perfil `10 GB` (`< 11776 MB`):** mantém `ROOM 80%` (`Evict 78/71%`, `128 MB`) no Modo 1 e `ROOM 86%` (`Evict 82/75%`, `128 MB`) no Modo 2.
+    - **Perfil `12 GB – 16 GB+` (`>= 11776 MB`):** libera `ROOM 86%` (`Evict 86/80%`, `256 MB`) no Modo 1, `ROOM 91%` (`Evict 89/83%`, `256 MB`) no Modo 2 e `ROOM 90%` (`Evict 88/82%`, `256 MB`) no Modo 3 (`Series X 1080to1440`).
+  - Detecção automática de RAM do sistema: `WORKERS=2` para `<= 16 GB` RAM e `WORKERS=4` para `>= 24 GB` RAM.
+  - Modo 3 (`Series X 1080to1440`) atualizado para a base nova (`-Preload`, `GPU_DETILE=1`, `INDIRECT_MERGE=1`, `LEVELS_ON_DEMAND=0`, cores naturais).
