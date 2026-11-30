@@ -682,3 +682,36 @@ Este arquivo registra **tudo o que foi feito, o que funcionou, o que nao funcion
      - Adicionado **`VICTORY_HOST_TEXTURE_SWEEP='0'`** (mantém o cache de texturas em RAM sem descartar a cada 1 segundo).
      - Ajustado **`VICTORY_TEXSPK_PASS_MS='32'`** e **`VICTORY_TEXTURE_STAGE_MS='150'`** para maior vazão de texturas por frame.
   3. **Recompilado `victory.exe`** em modo release e atualizado na raiz.
+
+
+---
+
+## v27.1 — Supressao Total da Pressao de Memoria em next_pressure() (2026-11-30)
+
+- **Diagnostico:** Mesmo com pressured() retornando false, o metodo interno next_pressure() ainda realizava a checagem preliminar de commit e headroom.
+- **Acao:** Implementado curto-circuito em next_pressure() em crates/victory-gpu/src/residency.rs para retornar false imediatamente quando VICTORY_IGNORE_PRESSURE=1.
+- **Recompilado** victory.exe (cargo build --release -p victory) e sincronizado com o repositorio.
+
+
+---
+
+## v27.2 — Maximizacao de Uso da VRAM (88% a 92%+), Desafogo da RAM do PC e Fix do Travamento do Mouse (2026-11-30)
+
+- **Diagnostico do Log e Print (Jason com Rosto Renderizado Perfeitamente, RAM em 15.857 MB e VRAM travada em 6.677 MB):**
+  - **Sintoma do Usuario:** O rosto do personagem apareceu 100% nitido (barba, bone, olhos, dentes), mas a RAM do sistema bateu **15.857 MB de 16 GB** com **37.534 MB de Commit**. A VRAM da RTX 3080 (10 GB) estava subutilizada, travada em apenas **6.677 MB** (com mais de 3.4 GB de VRAM rapida sobrando). A saturacao extrema da RAM fisica provocou congelamento de I/O de interrupcoes USB no Windows, travando o mouse no nivel do driver ate ser desconectado e reconectado.
+  - **Causa Raiz 1 (Subutilizacao da VRAM):** No launcher, VICTORY_TEXTURE_ROOM_PERCENT estava configurado em 80% (ROOM_FG=80). Com o teto em 80% do budget DXGI (menos reservas de render targets e headroom de face), o emulador parava deliberadamente de subir texturas para a VRAM aos ~6.6 GB. O excesso de texturas acumuladas ficava retido na memoria RAM do sistema.
+  - **Causa Raiz 2 (Acumulo Excessivo na RAM do Host):**
+    1. A flag VICTORY_HOST_TEXTURE_SWEEP='0' (introduzida na v27.0) desativou a limpeza periodica de texturas desmapeadas na RAM do PC, fazendo com que o processo acumulasse gigabytes de texturas antigas sem liberar para o Windows.
+    2. O pool de alocacao de texturas (crates/victory-gpu/src/pool.rs) utilizava SPARE_KEPT = 64 blocos vazios de reserva na memoria (64 * 64 MB = 4.096 MB / 4 GB), mantendo 4 GB de memoria do sistema alocada a toa.
+- **Modificacoes Aplicadas em PLAY_RTX3080.cmd:**
+  1. **Aumento do Teto de VRAM da GPU:**
+     - RTX 3080 (10 GB): ROOM_FG elevado de 80% para **88%** (e ate 91% em modo Qualidade), permitindo usar ate **8.2–8.5 GB de VRAM** da placa diretamente.
+     - Placas de 12 GB a 16 GB+: ROOM_FG elevado para **92% a 94%**, aproveitando ate 14.5 GB de VRAM dedicada.
+  2. **Desafogo e Limpeza Automatica da Memoria RAM:**
+     - **VICTORY_HOST_TEXTURE_SWEEP='1'**: Reativada a limpeza de texturas desmapeadas e obsoletas na RAM do sistema.
+     - **VICTORY_SPARE_BLOCKS='8'**: Limita o cache de blocos vazios a 8 blocos (512 MB) em vez de 64 (4 GB), liberando instantaneamente **3.5 GB de memoria fisica/commit**.
+     - **VICTORY_TEXTURE_SOFT_MB='3584'**: Define um teto suave de 3.5 GB para copias em RAM, descartando texturas ociosas quando excedido.
+     - **VICTORY_ALLOCATOR_TRIM_S='10'**: Ajustado para devolver paginas do working set a cada 10 segundos.
+  3. **Protecao do Mouse / Input:**
+     - Confirmado **VICTORY_NATIVE_MOUSE='1'** no launcher.
+     - Documentada a tecla **[F9]**, que permite soltar e alternar o mouse em tempo real sem precisar remover o cabo USB.
