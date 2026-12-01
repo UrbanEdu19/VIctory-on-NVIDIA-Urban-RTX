@@ -755,3 +755,34 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - **Uso de VRAM Resolvido:** Subiu para **8.604 MB** (~86% dos 10 GB da RTX 3080), comprovando que as janelas e buffers de 2.5 GB agora residem na memoria de video.
   - **Uso de GPU em 50%–60% (Diagnostico do Emulador):** O proprio emulador mostra no topo: `LIMIT: YOUR CPU (THE GPU WAITS 22 OF EVERY 65 MS)`. A GPU RTX 3080 e tao rapida para renderizar em 720p/DLSS que fica ociosa esperando a CPU terminar de gerenciar as 3.500–5.000 draw calls e lidar com os 39 GB de commit (swapping de SSD para 16 GB de RAM fisica).
   - **Correcao do Menu F1 (`victory-settings.txt`):** O usuario havia salvo no F1 com `FRAME GEN TYPE < DLSS >` e `3X`, o que ativa um mod experimental (MFG Unlocker) instavel na RTX 3080. Corrigido para `FSR 3 FG 2x` nativo e ativados `VICTORY_ASYNC_SUBMIT=1`, `VICTORY_THIN=1`, `VICTORY_CARD_BUFFERS_MIN_KB=64` e `JOIN_PARTS=8` para descarregar a CPU.
+
+
+---
+
+## v27.5 — Traducao Completa do Menu F1 para Portugues do Brasil (2026-11-30)
+
+- **Menu de Configuracoes (`crates/victory-gpu/src/host/menu.rs`):**
+  - Traduzido 100% do menu F1 (cabecalhos, 44 opcoes, valores, acoes do rodape, textos de ajuda e mensagens de status) para Portugues do Brasil em ASCII maiusculo sem acentos, respeitando a fonte bitmap 5x7 (`crates/victory-gpu/src/host/font.rs`) e o limite de 60 colunas.
+  - Removido padrao duplicado de `b'%'` em `font.rs`.
+
+---
+
+## v27.6 — Correcao do Reinicio pelo F1 + Ajuste Anti-OOM (16 GB RAM) e Anti-Transbordo de VRAM (10 GB) (2026-11-30)
+
+- **Diagnostico do Crash e 3,2 FPS (`victory-nvidia-20261130-214140.log`):**
+  - **Causa 1 (Reinicio pelo F1):** Ao clicar em `SALVAR E REINICIAR AGORA` ou `RESTAURAR PADROES ORIGINAIS`, o script `scripts/play-foxhound.ps1` descartava `-SeriesS`, `-FrameGen` e todo o bloco `-More` do `PLAY_RTX3080.cmd`, voltando para **Series X (2560x1440)** sem limites de memoria.
+  - **Causa 2 (Estouro de RAM/Commit):** Em Series X 1440p sem travas, o processo comprometeu **40.066 MB** (**23.288 MB** privados, com apenas **3.707 MB** cabendo na RAM fisica de 16 GB e 19,6 GB paginando no SSD). A traducao na CPU (`VICTORY_THIN`) caiu para **907–1.154 ms por quadro (3,2 FPS)** ate zerar a memoria livre (`memory.load_percent = 100`, `system.memory.free = 0`) e fechar com crash em `VCRUNTIME140.dll`.
+  - **Causa 3 (Transbordo de VRAM):** Os valores anteriores (`CARD_WIN_MB=2560`, `CARD_BUF_MB=2560`, `ROOM=90-92%`) eram para placas de 16 GB VRAM. Na RTX 3080 10 GB (orcamento DXGI ~9.017 MB), isso transbordou **5,3 a 5,8 GB** para a RAM compartilhada do Windows.
+- **Correcoes Aplicadas:**
+  - `scripts/play-foxhound.ps1`: `VICTORY_MENU_ARGS` agora preserva `-SeriesS`, `-Res`, `-Dlss`, `-FrameGen`, `-FgType`, `-Fps` e `-More`, aplicando as escolhas salvas do menu F1 por cima sem perder as otimizacoes.
+  - `PLAY_RTX3080.cmd`: Calibrado para RTX 3080 10 GB + 16 GB RAM (`ROOM_FG=78%`, `ROOM_Q=82%`, `CARD_BUF_MB=1024`, `CARD_WIN_MB=768`, `CARD_WIN_PCT=78%`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1536`, `VICTORY_SPARE_BLOCKS=0`, `VICTORY_SPARE_SCALE=1`, `VICTORY_TEXTURE_SOFT_MB=1536`, `VICTORY_ALLOCATOR_TRIM_S=3`, `VICTORY_IGNORE_PRESSURE=0`).
+
+---
+
+## v27.7 — Traducao do Painel Superior F2 (Advisor) e Auditoria do `foxhound-main` (2026-12-01)
+
+- **Painel Superior F2 (`crates/victory-gpu/src/host/panel.rs`):**
+  - Traduzidos os textos de diagnostico em tempo real (`LIMITE: SUA CPU`, `LIMITE: SUA GPU`, `NOTA: X DESENHOS PULADOS (SHADERS NAO CONVERTIDOS AINDA)`, `DICA: ...`, `FIRST_START`) para Portugues do Brasil em ASCII maiusculo sem acentos, respeitando o limite de 68 colunas.
+  - **Explicacao sobre "Draws Skipped / Shaders":** Sao shaders DXIL/GCN do Xbox que o tradutor (`victory-shader`) ainda nao converte ou passes de Ray Tracing pulados propositalmente quando RT esta desligado. Nao e erro de configuracao do usuario; exige atualizacao futura do tradutor e pre-compilacao (`-Preload`) para evitar engasgos.
+- **Auditoria de `C:\Users\Admin\Desktop\GTA\foxhound-main`:**
+  - Verificado que `foxhound-main` e uma versao bem mais antiga do emulador (`victory-shader` com 41 arquivos / 2,05 MB contra 65 arquivos / 3,46 MB no nosso projeto atual; sem `play-rig.ps1` e sem os ajustes recentes de `residency.rs` e `menu.rs`). Nao ha recursos novos a importar de la.
