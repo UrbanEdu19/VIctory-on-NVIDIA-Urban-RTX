@@ -786,3 +786,23 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - **Explicacao sobre "Draws Skipped / Shaders":** Sao shaders DXIL/GCN do Xbox que o tradutor (`victory-shader`) ainda nao converte ou passes de Ray Tracing pulados propositalmente quando RT esta desligado. Nao e erro de configuracao do usuario; exige atualizacao futura do tradutor e pre-compilacao (`-Preload`) para evitar engasgos.
 - **Auditoria de `C:\Users\Admin\Desktop\GTA\foxhound-main`:**
   - Verificado que `foxhound-main` e uma versao bem mais antiga do emulador (`victory-shader` com 41 arquivos / 2,05 MB contra 65 arquivos / 3,46 MB no nosso projeto atual; sem `play-rig.ps1` e sem os ajustes recentes de `residency.rs` e `menu.rs`). Nao ha recursos novos a importar de la.
+
+
+---
+
+## v27.8 a v27.10 — Correcao de Vazamento Bindless VRAM, Streaming Suave e Auditoria de Launchers Externos (2026-12-01)
+
+- **Renomeacao e Documentacao Bilingue (`README.md`, `PLAY_NVIDIA.cmd`):**
+  - `PLAY_RTX3080.cmd` renomeado para `PLAY_NVIDIA.cmd` (sem alteracao de conteudo na migracao), refletindo a deteccao automatica de GPU/VRAM (`nvidia-smi`) e RAM para qualquer NVIDIA GeForce RTX.
+  - Adicionado guia bilingue (**Portugues BR** e **English**) no topo do `README.md`.
+- **Correcao de Vazamento Bindless e Trava do Sweep (`crates/victory-gpu/src/resource.rs`, `PLAY_NVIDIA.cmd`):**
+  - Diagnostico dos logs com 24 GB RAM: `VICTORY_SLOT_EVICT=1` liberava `0 MB` porque ~33.834 texturas bindless ficavam bloqueadas sem `VICTORY_SAMPLED_MARKS=1` e `VICTORY_SAMPLED_EVICT=1`, causando transbordo de 8,2 GB para a RAM compartilhada e travando o `sweep` em `41.2 ms/frame` na thread de submissao.
+  - `resource.rs`: fatiada a varredura de pressao em `let_go_idle` para `32.768` texturas (`PRESSURE_PART`) por sweep de 1s e adicionado cooldown de `5.000 ms` (`EMPTY_COOLDOWN_MS`) em `slot_evict` quando uma varredura nao libera bytes.
+  - `PLAY_NVIDIA.cmd`: ativados `VICTORY_SAMPLED_MARKS='1'`, `VICTORY_SAMPLED_EVICT='1'`, `VICTORY_KEEP_FREED='0'` (reduz retencao de copias ociosas na RAM/Shared de 5 min para 10s), `VICTORY_TEXTURE_CATCHUP='0'`, `VICTORY_TEXTURE_STAGE_MS='32'`, `VICTORY_LEVELS_ON_DEMAND='auto'` e `WORKERS=8` para `RAM >= 24 GB`.
+  - Testado e rejeitado `VICTORY_SUBMIT_SPLIT='1'` (causou `49.4 ms` de espera em `waiting for the submission lock` no log `195052`).
+- **Auditoria de `C:\Users\Admin\Desktop\Launchers` (`furrVI-launcher-main` e `mandy-main`) e v27.10:**
+  - `mandy-main` (projeto Leonida) usa arquitetura diferente e nao compartilha flags `VICTORY_*` diretas.
+  - Do `furrVI-launcher-main` (`src/lib/buildSettings.ts`) e da analise do log `200025` (`for copies in the card's memory: 75–77 ms/frame`), foram aplicadas no `PLAY_NVIDIA.cmd`:
+    - **Removido `VICTORY_LEAVE_OUT=''`**: estava forcando a execucao dos passes lentos de `heat haze` e `decal defrag` (`02384a60fda6f2d0,731a39171b568298`), que por padrao ficam desativados.
+    - **`VICTORY_CARD_BUFFERS_MIN_KB='512'`** (subiu de `64` KB): conforme `shadow.rs:340`, abaixo de 512 KB o bookkeeping na CPU custa mais caro do que economiza no barramento.
+    - **Adicionado `VICTORY_FAST_CORES='3'`**: prioriza ate 3 threads criticas nos nucleos rapidos (P-cores).
