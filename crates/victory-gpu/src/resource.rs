@@ -3058,17 +3058,23 @@ pub(crate) fn let_go_idle() {
     // each look, the next one at the next: a play has over 100,000
     // (`VICTORY_TEXTURE_SWEEP=whole`: all each time, as before).
     const PART: usize = 8192;
+    const PRESSURE_PART: usize = PART * 4;
     static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let whole = *WHOLE.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_some_and(|v| v == "whole"));
     let part = if most != u64::MAX {
         0
-    } else if flush != 0 || whole || (idle_ms < 60_000 && !unmapped_only) {
+    } else if flush != 0 || whole {
         usize::MAX
+    } else if idle_ms < 60_000 && !unmapped_only {
+        // Bound each 1s sweep to 32k textures so the submission thread never stalls
+        // scanning 150k+ resources in a single frame when VRAM is tight.
+        PRESSURE_PART
     } else {
         PART
     };
-    let from = if part == PART { FROM.load(Relaxed) } else { 0 };
+    let slice = part > 0 && part != usize::MAX;
+    let from = if slice { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
     let began = std::time::Instant::now();
     for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
@@ -3076,8 +3082,8 @@ pub(crate) fn let_go_idle() {
             break;
         }
         looked += 1;
-        if part == PART {
-            FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
+        if slice {
+            FROM.store(if looked == part { at + 1 } else { 0 }, Relaxed);
         }
         // SAFETY: a texture leaves the table before it is freed, under the
         // lock held here (`Drop for Resource`).
@@ -3505,6 +3511,17 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
     if need == 0 {
         return (0, 0);
     }
+    // Avoid rescanning 150k+ textures and all shader heaps every second when
+    // the previous eviction pass found nothing reclaimable (e.g. bindless slots
+    // held without VICTORY_SAMPLED_EVICT=1).
+    const EMPTY_COOLDOWN_MS: u64 = 5_000;
+    static LAST_EMPTY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !forced {
+        let last_empty = LAST_EMPTY_MS.load(Relaxed);
+        if last_empty != 0 && now_ms < last_empty.saturating_add(EMPTY_COOLDOWN_MS) {
+            return (0, 0);
+        }
+    }
     // Not yet a frame `evict_idle_ms` back: nothing is known idle by its slots.
     let Some(cutoff) = cutoff else {
         return (0, 0);
@@ -3609,7 +3626,10 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
         }
     }
     if n > 0 {
+        LAST_EMPTY_MS.store(0, Relaxed);
         crate::host::trail(|| format!("sweep: {n} host copies let go with their slots under pressure ({} KiB)", bytes >> 10));
+    } else {
+        LAST_EMPTY_MS.store(now_ms.max(1), Relaxed);
     }
     (n, bytes)
 }
