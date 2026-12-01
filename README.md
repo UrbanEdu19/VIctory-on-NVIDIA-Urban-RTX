@@ -1,4 +1,46 @@
-# VIctory on NVIDIA
+# VIctory on NVIDIA (Urban-RTX Fork)
+
+---
+
+## 🇧🇷 Português (Brasil)
+
+Este fork (**Urban-RTX**) traz otimizações avançadas de gerenciamento de VRAM/RAM, estabilidade contra OOM/spill e **menus completos em Português do Brasil** (`F1` Configurações e `F2` Painel de Diagnóstico/Advisor).
+
+### Funciona em outras placas de vídeo?
+**Sim!** Embora o projeto tenha sido ajustado inicialmente com foco em sistemas com **RTX 3080 10GB + 16GB RAM**, ele **roda em outras placas NVIDIA GeForce RTX** (séries RTX 20, 30, 40 e 50, com 8GB, 10GB, 12GB, 16GB+ de VRAM):
+- O launcher **`PLAY_NVIDIA.cmd`** (antigo `PLAY_RTX3080.cmd`) detecta automaticamente sua GPU, a quantidade de VRAM via `nvidia-smi` e a memória RAM do sistema, ajustando os limites de memória e workers dinamicamente.
+- **DLSS Upscaling**: funciona em todas as placas NVIDIA RTX.
+- **Frame Generation**:
+  - **RTX 40 e RTX 50**: suporte nativo a **DLSS Frame Generation**.
+  - **RTX 20 e RTX 30**: suporte a **AMD FSR 3 Frame Generation** (ou DLSS MFG via mod MFG Unlocker).
+
+### Como rodar
+1. Coloque os arquivos na pasta do seu dump Xbox Series v1.0.2.1 (ao lado de `game_scarlett_master.exe`).
+2. Execute **`PLAY_NVIDIA.cmd`**.
+3. Use **`F1`** dentro do jogo para abrir o menu de configurações (em PT-BR) e **`F2`** para o painel de monitoramento/advisor (em PT-BR).
+4. Para detalhes das otimizações aplicadas, veja [`OTIMIZACOES_DIARIO.md`](OTIMIZACOES_DIARIO.md) e [`COMO_RODAR.md`](COMO_RODAR.md).
+
+---
+
+## 🇺🇸 English
+
+This fork (**Urban-RTX**) provides advanced VRAM/RAM management optimizations, anti-OOM/anti-spill stability tuning, and **full Brazilian Portuguese in-game menus** (`F1` Settings and `F2` Advisor/Diagnostics panel).
+
+### Does it work on other GPUs?
+**Yes!** Although initially tuned around an **RTX 3080 10GB + 16GB RAM** baseline, it **runs on other NVIDIA GeForce RTX GPUs** (RTX 20, 30, 40, and 50 series, across 8GB, 10GB, 12GB, 16GB+ VRAM):
+- The **`PLAY_NVIDIA.cmd`** launcher (formerly `PLAY_RTX3080.cmd`) automatically detects your GPU, VRAM capacity via `nvidia-smi`, and system RAM, dynamically scaling memory budgets and worker threads.
+- **DLSS Upscaling**: supported on all NVIDIA RTX GPUs.
+- **Frame Generation**:
+  - **RTX 40 & RTX 50**: native **DLSS Frame Generation**.
+  - **RTX 20 & RTX 30**: **AMD FSR 3 Frame Generation** (or DLSS MFG via the MFG Unlocker mod).
+
+### Quick Start
+1. Place the files in your Xbox Series v1.0.2.1 dump folder (next to `game_scarlett_master.exe`).
+2. Run **`PLAY_NVIDIA.cmd`**.
+3. Press **`F1`** in-game for the settings menu and **`F2`** for the advisor/diagnostics overlay.
+4. For a detailed log of optimizations, see [`OTIMIZACOES_DIARIO.md`](OTIMIZACOES_DIARIO.md) and [`COMO_RODAR.md`](COMO_RODAR.md).
+
+---
 
 > **Reporting a problem?** Please attach **both** logs from the run that went
 > wrong. Without them we can only guess. Paste `%LOCALAPPDATA%` into the address
