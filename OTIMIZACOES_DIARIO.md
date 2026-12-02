@@ -806,3 +806,6 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
     - **Removido `VICTORY_LEAVE_OUT=''`**: estava forcando a execucao dos passes lentos de `heat haze` e `decal defrag` (`02384a60fda6f2d0,731a39171b568298`), que por padrao ficam desativados.
     - **`VICTORY_CARD_BUFFERS_MIN_KB='512'`** (subiu de `64` KB): conforme `shadow.rs:340`, abaixo de 512 KB o bookkeeping na CPU custa mais caro do que economiza no barramento.
     - **Adicionado `VICTORY_FAST_CORES='3'`**: prioriza ate 3 threads criticas nos nucleos rapidos (P-cores).
+- **v27.10.1 — Otimizacoes Extras de CPU Sem Perda de Qualidade (`PLAY_NVIDIA.cmd`):**
+  - Adicionado **`VICTORY_ASK_FIRST='1'`**: inicia a consulta de paginas (`GetWriteWatch`) em paralelo com o planejamento de `card_steps` na CPU.
+  - Subido **`VICTORY_HELPER_PRIORITY='2'`** (maximo): prioriza as threads auxiliares do host para reduzir picos de frame time.
