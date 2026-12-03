@@ -136,7 +136,11 @@ static DATA_IDS: [(&str, Iid); 31] = [
 #[cfg(windows)]
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-    victory_loader::log_crash(&format!("VIctory: host GPU failure: {what}"));
+    victory_loader::log_crash(&format!("Victory: host GPU failure: {what}"));
+    // The log's last lines (this failure, the removal reason, the
+    // device-removed data) are still queued for the log's thread, which ends
+    // with the process: written first.
+    victory_core::logging::flush(std::time::Duration::from_secs(2));
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };
@@ -174,6 +178,18 @@ pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
 /// Keeps the host's translations of the title's shaders in `dir` (a
 /// folder of the cache) across runs, and its compiled pipelines beside it
 /// (`pipelines`).
+pub fn shader_translator_id() -> Option<String> {
+    #[cfg(windows)]
+    {
+        Some(victory_gpu::shader_cache::translator_id())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Keeps the host's translations of the title's shaders in `dir` (see above).
 pub fn use_shader_cache(dir: std::path::PathBuf) {
     #[cfg(windows)]
     {
@@ -297,7 +313,7 @@ mod tests {
             assert_ne!(export.address, 0, "{}", export.name);
             assert_eq!(bound(export.name), Some(export.address), "{}", export.name);
         }
-        assert_eq!(bound("VIctoryNoSuchExport"), None);
+        assert_eq!(bound("VictoryNoSuchExport"), None);
     }
 
     #[test]

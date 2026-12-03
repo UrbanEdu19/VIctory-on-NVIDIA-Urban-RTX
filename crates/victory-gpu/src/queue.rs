@@ -537,8 +537,10 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
                 }
                 moved = true;
             }
+            // Taken off the list while still locked: a thread that adds to
+            // the line in between found it listed, did not list it again,
+            // and its work then stood off the list for good.
             if held.is_empty() {
-                drop(held);
                 unregister(&line);
             }
         }
@@ -550,11 +552,27 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
 
 /// What a present does with what queues still hold ([`forces`]), for a
 /// blocking fence wait that nothing else moves (`crate::fence`). With the
-/// line of [`behind`], its thread runs what queues hold; it is woken.
+/// line of [`behind`], its thread runs what the line holds as a present
+/// would have it run.
+/// `VICTORY_LINE_FORCE=1`: [`force_held`] has the submission line run what it holds as a
+/// present would (#148: a blocking fence wait nobody meets, with no present to come). Off: not
+/// yet tied to a report, and a forced run can go before a wait that would have been met.
+#[cfg(windows)]
+fn line_force() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LINE_FORCE").is_some_and(|v| v == "1"))
+}
+
 #[cfg(windows)]
 pub(crate) fn force_held() {
     if behind::on() {
-        behind::wake();
+        // `VICTORY_LINE_FORCE=1` (off, #148): what the line holds goes as before a present.
+        // Otherwise the thread is only woken, as before.
+        if line_force() {
+            behind::force();
+        } else {
+            behind::wake();
+        }
     } else if forces() {
         release_held(true);
     }
@@ -586,6 +604,13 @@ pub(crate) fn line_moved() {
 #[cfg(windows)]
 pub(crate) fn no_drain_here() {
     behind::no_drain_here();
+}
+
+/// The submissions waiting in the line that may be asked for ahead
+/// ([`crate::askline`]), numbered `after` or later, `most` at most.
+#[cfg(windows)]
+pub(crate) fn waiting_ranges(after: u64, most: usize) -> Vec<(u64, Vec<(usize, usize)>)> {
+    behind::waiting_ranges(after, most)
 }
 
 /// Submissions the title made that the host has not begun ([`behind`]).
@@ -799,6 +824,8 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
         crate::list::check_put(lists, "ExecuteCommandLists");
+        // Counted for the graphics heap's twin (nothing without it).
+        crate::heap_twin::title_submits(lists);
         if behind::on() && !this.is_null() {
             behind::submit(this, lists);
             return;
@@ -941,11 +968,48 @@ fn dest_rect([l, t, r, b]: [f32; 4]) -> Option<[f32; 4]> {
     inside.then_some([l, t, r, b])
 }
 
+/// Plane `index`'s colour space, from a retail PresentX; none for a caller
+/// passing only the prefix (unreadable).
 #[cfg(windows)]
-fn overlay_resource(parameters: *const Plane) -> Option<This> {
-    // Read only the second prefix at the 72-byte retail PresentX stride. A
-    // caller using a different layout can still present its base plane safely.
-    let second = parameters.cast::<RetailPlane>().wrapping_add(1).cast::<u8>();
+fn plane_color_space(parameters: *const Plane, index: usize) -> Option<u32> {
+    if parameters.is_null() {
+        return None;
+    }
+    let at = parameters
+        .cast::<RetailPlane>()
+        .wrapping_add(index)
+        .cast::<u8>()
+        .wrapping_add(std::mem::offset_of!(RetailPlane, color_space));
+    let mut bytes = [0; size_of::<u32>()];
+    crate::host::read_into(at, &mut bytes).then(|| u32::from_ne_bytes(bytes))
+}
+
+/// The plane indices shown as `[scene, interface]`. With HDR on, the title
+/// passes its interface first (SDR, 8-bit, at the output size) and the HDR
+/// scene second; the console shows the scene under the interface.
+#[cfg(windows)]
+fn plane_order(parameters: *const Plane, planes: u32) -> [usize; 2] {
+    if planes < 2 {
+        return [0, 1];
+    }
+    let spaces = [plane_color_space(parameters, 0), plane_color_space(parameters, 1)];
+    static LAST: std::sync::Mutex<Option<[Option<u32>; 2]>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(spaces) {
+        *last = Some(spaces);
+        tracing::info!(?spaces, "the colour spaces of the title's present planes");
+    }
+    // 12: PQ (G2084, BT.2020); 1: scRGB (G10, BT.709).
+    let hdr = |c: Option<u32>| matches!(c, Some(12 | 1));
+    if hdr(spaces[1]) && !hdr(spaces[0]) { [1, 0] } else { [0, 1] }
+}
+
+/// Plane `index`'s first resource.
+#[cfg(windows)]
+fn plane_resource(parameters: *const Plane, index: usize) -> Option<This> {
+    // Read only the prefix at the 72-byte retail PresentX stride. A caller
+    // using a different layout can still present its base plane safely.
+    let second = parameters.cast::<RetailPlane>().wrapping_add(index).cast::<u8>();
     let mut prefix = [0; size_of::<Plane>()];
     if !crate::host::read_into(second, &mut prefix) {
         return None;
@@ -1128,6 +1192,15 @@ extern "system" fn resume_x(_: This) -> HRESULT {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Written {
     Value(u64),
+    #[cfg(windows)]
+    OcclusionFallback(u64),
+    #[cfg(windows)]
+    InvalidateOcclusion,
+    /// Address in the originating host list's retained readback buffer.
+    #[cfg(windows)]
+    PublishOcclusion { address: usize, kind: u32 },
+    #[cfg(windows)]
+    ResolveOcclusion { slot: usize, kind: u32, visible: u64 },
     /// The GPU clock: [`TIMESTAMP_FREQUENCY`] ticks per second since the
     /// process started (our GPU work is done on the CPU's timeline).
     GpuTimestamp,
@@ -1157,6 +1230,38 @@ impl Written {
                 return;
             }
             Written::Value(v) => v,
+            #[cfg(windows)]
+            Written::OcclusionFallback(v) => {
+                crate::query::note_result(false);
+                v
+            }
+            #[cfg(windows)]
+            Written::InvalidateOcclusion => {
+                // SAFETY: this list retains the slot until its completion writes run.
+                unsafe { &*at.cast::<crate::query::Slot>() }.invalidate();
+                return;
+            }
+            #[cfg(windows)]
+            Written::PublishOcclusion { address, kind } => {
+                let healthy = crate::host::host_made().is_some_and(|host| {
+                    // SAFETY: read-only status query on our live device.
+                    unsafe { host.device.GetDeviceRemovedReason() }.is_ok()
+                });
+                if healthy {
+                    // SAFETY: the submission has completed and its list owns the mapped slot.
+                    let value = unsafe { (address as *const u64).read() };
+                    // SAFETY: the list retains the result slot through completion as well.
+                    unsafe { &*at.cast::<crate::query::Slot>() }.publish(kind, value);
+                }
+                return;
+            }
+            #[cfg(windows)]
+            Written::ResolveOcclusion { slot, kind, visible } => {
+                // SAFETY: the resolving list retains the slot through completion.
+                let measured = unsafe { &*(slot as *const crate::query::Slot) }.result(kind);
+                crate::query::note_result(measured.is_some());
+                measured.unwrap_or(visible)
+            }
             Written::GpuTimestamp => {
                 let now = gpu_clock();
                 #[cfg(all(windows, feature = "diagnostics"))]
@@ -1247,6 +1352,9 @@ extern "system" fn present(
 ) -> HRESULT {
     #[cfg(not(windows))]
     let _ = this;
+    // The benchmark record's title Present timing (`crate::bench`): entry
+    // here, return wherever this function returns. `None` while it is off.
+    let _bench = crate::bench::TitlePresent::enter();
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::copystat::present_begins();
     let called = crate::timeline::span("the title's Present");
@@ -1275,6 +1383,14 @@ extern "system" fn present(
         release_at_present(this);
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(windows)]
+    crate::texture::ahead::presented();
+    #[cfg(windows)]
+    crate::chain::present_called(frame);
+    // An outside tool's pins, patches to the title's code (put in and taken
+    // out on this thread) and screenshot requests (`VICTORY_REMOTE`).
+    #[cfg(windows)]
+    crate::remote::presented(frame);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::capture::poll_request(frame);
     #[cfg(windows)]
@@ -1315,7 +1431,7 @@ extern "system" fn present(
                     given,
                     off,
                     exports,
-                    "pixel programs translated so far whose console code tests depth before them: given the host's early test (VICTORY_EARLY_DEPTH=1), left with the late test (switch off), left with it as they write depth or stencil"
+                    "pixel programs translated so far whose console code tests depth before them: given the host's early test (VICTORY_EARLY_DEPTH=1), left with the late test (switch off), left with it as they write depth, stencil or coverage"
                 );
             }
         }
@@ -1329,9 +1445,11 @@ extern "system" fn present(
         }
     }
     #[cfg(windows)]
+    let order = plane_order(plane_parameters, planes);
+    #[cfg(windows)]
     if behind::on() && !this.is_null() {
         const COPY_SOURCE: u32 = 0x800;
-        let base_res = if planes > 0
+        let first = if planes > 0
             // SAFETY: the title passes `planes` plane descriptions.
             && let Some(plane) = unsafe { plane_parameters.as_ref() }
             && plane.count > 0
@@ -1342,6 +1460,7 @@ extern "system" fn present(
         } else {
             None
         };
+        let base_res = if order[0] == 0 { first } else { first.and(plane_resource(plane_parameters, order[0])) };
         let take_copy = |resource: This| {
             crate::resource::host_copy(resource).map(|copy| {
                 let state = crate::resource::host_transition(resource, COPY_SOURCE).map_or(COPY_SOURCE, |(_, before)| before);
@@ -1354,7 +1473,7 @@ extern "system" fn present(
         };
         let texture = base_res.and_then(take_copy);
         let over_res = (planes > 1 && !plane_parameters.is_null())
-            .then(|| overlay_resource(plane_parameters))
+            .then(|| if order[1] == 0 { first } else { plane_resource(plane_parameters, order[1]) })
             .flatten()
             .filter(|&over_res| base_res != Some(over_res));
         let overlay = over_res.and_then(take_copy);
@@ -1364,19 +1483,20 @@ extern "system" fn present(
         // caused it, and carry the answer with the present.
         let video = crate::streamline::take_movie_plane(frame);
         let placement = base_res.map_or([crate::compose::Placement::WHOLE; 2], |base| {
-            placements(plane_parameters, base, over_res.filter(|_| overlay.is_some()))
+            placements(plane_parameters, order, base, over_res.filter(|_| overlay.is_some()))
         });
         behind::present(
             this,
             texture.map(|(_, copy, state)| (copy, state)),
             overlay.map(|(_, copy, state)| (copy, state)),
-            Shown { frame, resource, video, placement },
+            Shown { frame, resource, video, placement, color_space: plane_color_space(plane_parameters, order[0]) },
         );
         called.end();
         #[cfg(feature = "diagnostics")]
         frame_ends();
         #[cfg(all(feature = "ab", not(feature = "diagnostics")))]
         ab_frame_ends();
+        crate::frame::pace_pause_idle();
         return S_OK;
     }
     #[cfg(windows)]
@@ -1386,7 +1506,8 @@ extern "system" fn present(
         && plane.count > 0
         && !plane.resources.is_null()
         // SAFETY: the plane lists `count` resources.
-        && let resource = unsafe { *plane.resources }
+        && let first = unsafe { *plane.resources }
+        && let Some(resource) = if order[0] == 0 { Some(first) } else { plane_resource(plane_parameters, order[0]) }
         && let Some(texture) = crate::resource::host_resource(resource)
         && let Some(host) = crate::host::host()
     {
@@ -1394,7 +1515,7 @@ extern "system" fn present(
         let state = crate::resource::host_transition(resource, COPY_SOURCE)
             .map_or(COPY_SOURCE, |(_, before)| before);
         let overlay = (planes > 1)
-            .then(|| overlay_resource(plane_parameters))
+            .then(|| if order[1] == 0 { Some(first) } else { plane_resource(plane_parameters, order[1]) })
             .flatten()
             .filter(|&over_res| over_res != resource)
             .and_then(|over_res| {
@@ -1405,12 +1526,12 @@ extern "system" fn present(
                 })
             });
         let video = crate::streamline::take_movie_plane(frame);
-        let placement = placements(plane_parameters, resource, overlay.as_ref().map(|(over_res, ..)| *over_res));
+        let placement = placements(plane_parameters, order, resource, overlay.as_ref().map(|(over_res, ..)| *over_res));
         show_planes(
             texture,
             state,
             overlay.as_ref().map(|(_, tex, st)| (*tex, *st)),
-            Shown { frame, resource: resource as usize, video, placement },
+            Shown { frame, resource: resource as usize, video, placement, color_space: plane_color_space(plane_parameters, order[0]) },
         );
         crate::resource::host_transition(resource, state);
         if let Some((over_res, _, over_state)) = overlay {
@@ -1425,6 +1546,8 @@ extern "system" fn present(
     frame_ends();
     #[cfg(all(windows, feature = "ab", not(feature = "diagnostics")))]
     ab_frame_ends();
+    #[cfg(windows)]
+    crate::frame::pace_pause_idle();
     S_OK
 }
 
@@ -1497,15 +1620,17 @@ struct Shown {
     video: bool,
     /// Where the base plane and the overlay are shown.
     placement: [crate::compose::Placement; 2],
+    /// The scene plane's `DXGI_COLOR_SPACE_TYPE`, from a retail PresentX.
+    color_space: Option<u32>,
 }
 
 /// Where the base plane (`base`) and the overlay (`overlay`) of a present
 /// are shown.
 #[cfg(windows)]
-fn placements(parameters: *const Plane, base: This, overlay: Option<This>) -> [crate::compose::Placement; 2] {
+fn placements(parameters: *const Plane, order: [usize; 2], base: This, overlay: Option<This>) -> [crate::compose::Placement; 2] {
     [
-        placement(parameters, 0, base),
-        overlay.map_or(crate::compose::Placement::WHOLE, |o| placement(parameters, 1, o)),
+        placement(parameters, order[0], base),
+        overlay.map_or(crate::compose::Placement::WHOLE, |o| placement(parameters, order[1], o)),
     ]
 }
 
@@ -1523,6 +1648,7 @@ fn show_planes(
     if held(what.frame) {
         return;
     }
+    crate::host::set_plane_color_space(what.color_space);
     let shown = host.present_placed(texture, state, overlay, what.placement, what.frame, what.video);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
@@ -1636,6 +1762,28 @@ pub(crate) struct PageBatch {
 /// Bytes per mapped page.
 const PAGE: u64 = 64 << 10;
 
+/// Contiguous `(address, bytes)` spans of `ranges` from `destination` on that
+/// change page mappings (`kind <= 2`), leaving out ranges left as they are
+/// (`kind == 3`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remapped_spans(destination: u64, ranges: &[PageRange]) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut at = destination;
+    for r in ranges {
+        let len = u64::from(r.count) * PAGE;
+        if r.kind <= 2 && len > 0 {
+            match out.last_mut() {
+                Some((start, slen)) if start.saturating_add(*slen) == at => {
+                    *slen = slen.saturating_add(len);
+                }
+                _ => out.push((at, len)),
+            }
+        }
+        at = at.saturating_add(len);
+    }
+    out
+}
+
 /// Whether what the queues' line holds and is free to run is run from the
 /// caller's thread before each of the title's page-mapping copies
 /// (`VICTORY_REMAP_SYNC=1`; off). Without it, a submission the title made
@@ -1726,8 +1874,9 @@ extern "system" fn copy_page_mappings(
         }
         // SAFETY: each batch holds `count` ranges.
         let ranges = unsafe { std::slice::from_raw_parts(b.ranges, b.count as usize) };
-        let len: u64 = ranges.iter().map(|r| u64::from(r.count) * PAGE).sum();
-        crate::host::land_before_remap(b.destination, len);
+        for (start, len) in remapped_spans(b.destination, ranges) {
+            crate::host::land_before_remap(start, len);
+        }
     }
     let landed = started.map(|_| std::time::Instant::now());
     let mut ok = true;
@@ -2229,5 +2378,24 @@ mod tests {
         let _also = none.clone();
         drop(none);
         title_release(f);
+    }
+
+    #[test]
+    fn remapped_spans_skips_untouched_ranges_and_joins_adjacent_ones() {
+        let base = 0x5_0000_0000;
+        let ranges = [
+            PageRange { kind: 3, start: 0, count: 1024 },
+            PageRange { kind: 0, start: 10, count: 2 },
+            PageRange { kind: 1, start: 12, count: 3 },
+            PageRange { kind: 3, start: 0, count: 500 },
+            PageRange { kind: 2, start: 0, count: 4 },
+        ];
+        assert_eq!(
+            remapped_spans(base, &ranges),
+            vec![
+                (base + 1024 * PAGE, 5 * PAGE),
+                (base + (1024 + 5 + 500) * PAGE, 4 * PAGE),
+            ]
+        );
     }
 }

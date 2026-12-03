@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::object::{self, E_INVALIDARG, E_NOTIMPL, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
+use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
 
 const PIPELINE_IIDS: [Iid; 4] = [
@@ -119,6 +119,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(windows)]
+            crate::cardmeter::name_shader(&full.to_hex()[..16], bytes);
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
@@ -265,14 +267,7 @@ fn translate(container: &[u8], masked: bool) -> Result<Translated, String> {
     } else {
         crate::shader_cache::host_shader(container)?
     };
-    let (stores, stores_by_address) = if programs.is_empty() {
-        (true, true)
-    } else {
-        programs.iter().fold((false, false), |(s, sa), prog| {
-            let (ps, psa) = classify_stores(prog);
-            (s || ps, sa || psa)
-        })
-    };
+    let (stores, stores_by_address) = store_kinds(&programs);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
         _ => None,
@@ -289,6 +284,7 @@ fn translate(container: &[u8], masked: bool) -> Result<Translated, String> {
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
+    crate::hwrt::note_program(container, &host.ray_queries);
     let mesh_requires_link = host.stage == HwStage::Ms
         && victory_shader::emit::mesh_link_enabled()
         && victory_shader::emit::mesh_requires_link(&host.dxil).map_err(|e| e.to_string())?;
@@ -402,6 +398,15 @@ pub(crate) fn builder_allowed() -> bool {
     *ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
 }
 
+/// Whether the title's rays find what is there this frame: its structure
+/// builder runs, or hardware ray tracing (`VICTORY_HW_RT=1`, [`crate::hwrt`])
+/// builds the structures. The stand-ins for traced light
+/// (`crate::ambient`, `crate::mirror`) stand aside then.
+#[cfg(windows)]
+pub(crate) fn rays_found() -> bool {
+    builder_runs() || crate::hwrt::active()
+}
+
 /// At a dispatch of a builder pipeline: whether the builder runs (see
 /// [`Builder`]).
 #[cfg(windows)]
@@ -436,6 +441,24 @@ pub(crate) fn builder_runs() -> bool {
     true
 }
 
+/// Whether the programs can store to buffer memory and through raw addresses
+/// (`crate::memory`). Empty programs are conservative for both answers.
+#[cfg(windows)]
+fn store_kinds(programs: &[victory_shader::NativeProgram]) -> (bool, bool) {
+    if programs.is_empty() {
+        return (true, true);
+    }
+    let mut out = (false, false);
+    for program in programs {
+        let (stores, stores_by_address) = classify_stores(program);
+        out = (out.0 || stores, out.1 || stores_by_address);
+        if out.0 && out.1 {
+            break;
+        }
+    }
+    out
+}
+
 /// Classifies a console program's store capabilities in a single decode
 /// pass, returning `(stores, stores_by_address)`.
 ///
@@ -451,42 +474,36 @@ fn classify_stores(program: &victory_shader::NativeProgram) -> (bool, bool) {
     let Ok(code) = decode(&program.code) else {
         return (true, true);
     };
-    let (mut stores, mut by_addr) = (false, false);
-    for i in code.iter() {
-        if !stores {
-            let name = i.name();
-            match i.encoding {
-                Encoding::Mubuf
-                | Encoding::Mtbuf
-                | Encoding::Smem
-                | Encoding::Flat
-                | Encoding::Global => {
-                    if name.is_none_or(|n| {
-                        (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
-                    }) {
-                        stores = true;
+    let mut out = (false, false);
+    for instruction in code {
+        let name = instruction.name();
+        match instruction.encoding {
+            Encoding::Mubuf
+            | Encoding::Mtbuf
+            | Encoding::Smem
+            | Encoding::Flat
+            | Encoding::Global => {
+                if name.is_none_or(|n| {
+                    (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
+                }) {
+                    out.0 = true;
+                    if matches!(instruction.encoding, Encoding::Flat | Encoding::Global) {
+                        out.1 = true;
                     }
                 }
-                Encoding::Sop1 => {
-                    if name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")) {
-                        stores = true;
-                    }
-                }
-                _ => {}
             }
+            Encoding::Sop1 => {
+                if name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")) {
+                    out.0 = true;
+                }
+            }
+            _ => {}
         }
-        if !by_addr
-            && matches!(i.encoding, Encoding::Flat | Encoding::Global)
-            && i.name()
-                .is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
-        {
-            by_addr = true;
-        }
-        if stores && by_addr {
+        if out.0 && out.1 {
             break;
         }
     }
-    (stores, by_addr)
+    out
 }
 
 /// Whether a console program can store to a texture (an image store or
@@ -551,6 +568,13 @@ pub(crate) fn bound(this: This) {
     for shader in &p.shaders {
         tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");
     }
+    // In the trail a device removal reports: a pipeline first drawn with just before a removal
+    // is the first suspect (#297: two mesh shaders first bound 13 s before it).
+    #[cfg(windows)]
+    crate::host::trail(|| {
+        let shaders: Vec<String> = p.shaders.iter().map(|s| format!("{} {}", s.stage, s.hash)).collect();
+        format!("first bind, frame {frame}: [{}]", shaders.join(", "))
+    });
     #[cfg(windows)]
     loose_trace::first_bind(this, p.trace_creation, &p.shaders);
 }
@@ -559,6 +583,11 @@ pub(crate) fn bound(this: This) {
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
 #[cfg(windows)]
+/// Whether the title pipeline `this` is left out on purpose (`make::left_out`).
+pub(crate) fn is_left_out(this: This) -> bool {
+    !this.is_null() && make::is_left_out(&pipeline(this).host)
+}
+
 pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
@@ -608,6 +637,33 @@ pub(crate) fn presented() {
 #[cfg(windows)]
 pub(crate) fn making() -> u64 {
     make::waiting()
+}
+
+/// Host pipelines created or loaded from the library since the start: each
+/// is the display driver at its cache of compiled programs (for
+/// `crate::ramtrim`'s pipeline gate; from KyleS98/VIctory-Neo 18231b9).
+#[cfg(windows)]
+pub(crate) fn made_so_far() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    library::MADE.load(Relaxed) + library::LOADED.load(Relaxed)
+}
+
+/// Whether the display driver is making pipelines now: host pipelines wait
+/// to be made, or a pipeline library call (load, make, store, serialise)
+/// runs on some thread. Takes the library's call list lock briefly.
+#[cfg(windows)]
+pub(crate) fn driver_busy() -> bool {
+    making() > 0 || library::calls_running()
+}
+
+/// The pipeline library's counters since the start, for the benchmark
+/// record: host pipelines created and their µs, loaded from the library and
+/// their µs.
+#[cfg(windows)]
+pub(crate) fn library_counts() -> [u64; 4] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [&library::MADE, &library::MAKE_US, &library::LOADED, &library::LOAD_US]
+        .map(|c| c.load(Relaxed))
 }
 
 /// Draws and dispatches asked of pipelines left out on purpose since the last
@@ -834,13 +890,10 @@ pub(crate) extern "system" fn create_compute_x(
     compute(desc, iid, out, true)
 }
 
-/// The largest part of a console pipeline that is believed (the biggest seen
-/// is 127 KiB of code).
-const MAX_LOOSE_PART: usize = 16 << 20;
-
 /// A container holding one `ACCC` part: an `FSPX` of `entries` (kind, data), as
 /// the console compiler stores a compute program that another compiler made
 /// (`victory_shader::native::fspx_program` reads it back).
+#[allow(dead_code)]
 fn fspx_container(entries: &[(u32, &[u8])]) -> Vec<u8> {
     let mut fspx = b"FSPX".to_vec();
     fspx.extend(1u32.to_le_bytes());
@@ -871,59 +924,6 @@ fn fspx_container(entries: &[(u32, &[u8])]) -> Vec<u8> {
     out.extend(size.to_le_bytes());
     out.extend(fspx);
     out
-}
-
-/// The container of a description of device method 0x218: the root signature
-/// and (address, size) pairs of a compute pipeline's registers (0x1c bytes),
-/// hash (0x14), GFX10 code and program metadata, then its registers again.
-/// `None` when a part is missing or implausible.
-///
-/// # Safety
-/// Every pair names bytes of the title that are mapped.
-unsafe fn loose_compute(desc: &[u64; 11]) -> Option<Vec<u8>> {
-    let part = |at: usize| -> Option<&[u8]> {
-        let (address, size) = (desc[at], desc[at + 1] as usize);
-        // SAFETY: the caller's.
-        (address != 0 && (1..=MAX_LOOSE_PART).contains(&size))
-            .then(|| unsafe { std::slice::from_raw_parts(address as *const u8, size) })
-    };
-    Some(fspx_container(&[(0, part(1)?), (1, part(3)?), (6, part(5)?), (7, part(7)?)]))
-}
-
-/// Device method 0x218 `(this, description, iid, out)`: a compute pipeline
-/// whose console parts come loose, not in a container. They are put into one
-/// and the pipeline goes on as any other.
-pub(crate) extern "system" fn create_loose_compute(
-    _: This,
-    desc: *const [u64; 11],
-    iid: *const Iid,
-    out: *mut This,
-) -> HRESULT {
-    // Off unless `VICTORY_LOOSE_COMPUTE=1`. Answering `E_NOTIMPL` is not going without the
-    // pipeline: the title then makes it from a container through method 0x1f0
-    // ([`create_compute_x`]), and those containers translate far better than the loose
-    // parts do (a play session: 765 compute programs translated with the fallback, 225
-    // with this, and 3 % of the draws dropped for want of a host pipeline against 29 %).
-    // A 0x218 that succeeds makes the title skip the fallback.
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_LOOSE_COMPUTE").is_some_and(|v| v == "1")) {
-        return E_NOTIMPL;
-    }
-    // SAFETY: the title passes a description (null is tolerated); its pairs
-    // name its own mapped bytes.
-    let container = unsafe { desc.as_ref().and_then(|desc| loose_compute(desc)) };
-    let Some(container) = container else {
-        return E_INVALIDARG;
-    };
-    hand_out(
-        vec![shader("compute", &container)],
-        #[cfg(windows)]
-        None,
-        #[cfg(windows)]
-        None,
-        iid,
-        out,
-    )
 }
 
 /// One stage of a deserialize description: the native code and its
@@ -1135,6 +1135,8 @@ pub(crate) extern "system" fn create_stream(
     #[cfg(windows)]
     let mut graphics = host::GraphicsState::default();
     #[cfg(windows)]
+    let mut has_depth_stencil = false;
+    #[cfg(windows)]
     let event = loose_trace::begin(loose_trace::Operation::Stream);
     #[cfg(windows)]
     let mut root = 0;
@@ -1170,12 +1172,17 @@ pub(crate) extern "system" fn create_stream(
             root = loose_trace::stream_root(desc.stream, at + 8);
         }
         #[cfg(windows)]
-        // SAFETY: a whole subobject of this kind lies at `at`.
-        unsafe {
-            graphics.read(kind, desc.stream.add(at))
-        };
+        {
+            // SAFETY: a whole subobject of this kind lies at `at`.
+            unsafe {
+                graphics.read(kind, desc.stream.add(at))
+            };
+            has_depth_stencil |= matches!(kind, 11 | 21);
+        }
         at += size;
     }
+    #[cfg(windows)]
+    graphics.apply_stream_defaults(has_depth_stencil);
     #[cfg(windows)]
     let trace = event.map(|event| loose_trace::Created::new(event, root, &shaders));
     hand_out(
@@ -1187,6 +1194,25 @@ pub(crate) extern "system" fn create_stream(
         iid,
         out,
     )
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn read_stream_graphics(stream: &[u8]) -> host::GraphicsState {
+    let desc = StreamDesc {
+        size: stream.len(),
+        stream: stream.as_ptr(),
+    };
+    let mut out = std::ptr::null();
+    assert_eq!(create_stream(std::ptr::null(), &desc, &PIPELINE_IIDS[0], &mut out), object::S_OK);
+    // SAFETY: `create_stream` returned one of our `Pipeline` objects.
+    let g = unsafe { &*out.cast::<Pipeline>() }
+        .host
+        .graphics
+        .as_deref()
+        .expect("stream pipeline has graphics state")
+        .clone();
+    assert_eq!(release(out), 0);
+    g
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -1268,7 +1294,15 @@ pub(crate) fn library_removal_note() -> String {
 /// early, in `dir` (a folder of the cache) across runs.
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
-    library::use_pipeline_cache(dir);
+    // A title can change the working directory after the cache is configured.
+    library::use_pipeline_cache(std::path::absolute(&dir).unwrap_or(dir));
+}
+
+/// The configured cache root shared by the pipelines and shaders.
+#[cfg(windows)]
+pub(crate) fn cache_root() -> Option<std::path::PathBuf> {
+    let dir = library::folder()?;
+    dir.parent().filter(|root| root.is_absolute()).map(std::path::Path::to_path_buf)
 }
 
 /// Saves the pipeline cache now if anything was added (at the end of a
@@ -1316,6 +1350,62 @@ mod tests {
 
     use super::*;
     use crate::object::{S_OK, slot};
+
+    #[cfg(windows)]
+    fn program(words: &[u32]) -> victory_shader::NativeProgram {
+        victory_shader::NativeProgram {
+            stage: victory_shader::HwStage::Cs,
+            wave64: false,
+            vgprs: 0,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: victory_shader::native::StageIo::None,
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    /// The two store answers come from one decode of each program, and keep
+    /// the conservative answers for empty and undecodable code.
+    #[cfg(windows)]
+    #[test]
+    fn store_classification_keeps_both_kinds() {
+        const ENDPGM: u32 = 0xBF81_0000;
+        let classification = |words: &[u32]| classify_stores(&program(words));
+        assert_eq!(classification(&[ENDPGM]), (false, false));
+        assert_eq!(
+            classification(&[0xE070_0000, 0, ENDPGM]),
+            (true, false),
+            "buffer_store_dword"
+        );
+        assert_eq!(
+            classification(&[0xDC70_0000, 0, ENDPGM]),
+            (true, true),
+            "flat_store_dword"
+        );
+        assert_eq!(
+            classification(&[0xDC70_8000, 0, ENDPGM]),
+            (true, true),
+            "global_store_dword"
+        );
+        assert_eq!(
+            classification(&[0xDC70_4000, 0, ENDPGM]),
+            (false, false),
+            "scratch_store_dword"
+        );
+
+        assert_eq!(store_kinds(&[]), (true, true));
+        assert_eq!(
+            store_kinds(&[
+                program(&[0xE070_0000, 0, ENDPGM]),
+                program(&[ENDPGM]),
+                program(&[0xDC70_0000, 0, ENDPGM]),
+            ]),
+            (true, true)
+        );
+        let mut undecodable = program(&[ENDPGM]);
+        undecodable.code.push(0);
+        assert_eq!(store_kinds(&[undecodable]), (true, true));
+    }
 
     /// The parts of a `VICTORY_DUMP_PSO` file: the 128-byte description, then
     /// each (address, size, bytes).

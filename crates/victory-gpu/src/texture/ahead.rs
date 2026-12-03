@@ -11,9 +11,14 @@
 //! ([`crate::resource::HostTexture::ahead`]). It stays in the common state
 //! (a copy queue's copies leave it there), from which the card's shaders read
 //! it as any texture.
+//!
+//! The RTX 4070 run found that a dedicated upload COPY queue could double
+//! DIRECT pass times (findings-rtx4070 §5.6). The optional admission control
+//! uses the submitter's GPU wait share as a proxy for this contention, keeping
+//! the first-upload path but limiting its backlog and spacing COPY submissions.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -35,6 +40,134 @@ pub(crate) const LISTED: u8 = 3;
 const MOST: u64 = 96 << 20;
 /// Bytes and textures of one submission at most.
 const BATCH: (u64, usize) = (16 << 20, 64);
+const SECOND: u64 = 1_000_000;
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+static TRACKING: AtomicBool = AtomicBool::new(false);
+static CONTENDED: AtomicBool = AtomicBool::new(false);
+static DEFERRED_BYTES: AtomicU64 = AtomicU64::new(0);
+static SPACED_BATCHES: AtomicU64 = AtomicU64::new(0);
+
+fn admit() -> bool {
+    crate::asked_for!("VICTORY_AHEAD_ADMIT")
+}
+
+fn wait_pct() -> u64 {
+    static PCT: OnceLock<u64> = OnceLock::new();
+    *PCT.get_or_init(|| std::env::var("VICTORY_AHEAD_ADMIT_WAIT_PCT").ok()
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(25).min(100))
+}
+
+fn admit_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| std::env::var("VICTORY_AHEAD_ADMIT_MB").ok()
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(16).saturating_mul(1 << 20))
+}
+
+fn gap_us() -> u64 {
+    static GAP: OnceLock<u64> = OnceLock::new();
+    *GAP.get_or_init(|| std::env::var("VICTORY_AHEAD_ADMIT_GAP_MS").ok()
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(33).saturating_mul(1000))
+}
+
+/// Totals over the same window. Dividing both by the frame count gives the
+/// per-frame wait and duration without rounding either before the comparison.
+fn contended(waited_us: u64, frame_us: u64, pct: u64) -> bool {
+    frame_us != 0 && u128::from(waited_us) * 100 > u128::from(frame_us) * u128::from(pct)
+}
+
+#[derive(Default)]
+struct Contention {
+    active: bool,
+    quiet_since: Option<u64>,
+}
+
+impl Contention {
+    fn update(&mut self, now: u64, busy: bool) {
+        if busy {
+            self.active = true;
+            self.quiet_since = None;
+        } else if self.active && now - *self.quiet_since.get_or_insert(now) >= 2 * SECOND {
+            self.active = false;
+        }
+    }
+}
+
+/// Called under the submission lock. The present samples a separate counter
+/// so the card-clock report can still consume its own measurements.
+pub(crate) fn submit_waited(us: u64) {
+    if TRACKING.load(Relaxed) {
+        WAITED_US.fetch_add(us, Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Samples {
+    window: VecDeque<(u64, u64)>,
+    contention: Contention,
+    mode_us: u64,
+    reported: u64,
+}
+
+pub(crate) fn presented() {
+    let enabled = admit();
+    if !enabled && !TRACKING.load(Relaxed) {
+        return;
+    }
+    static SAMPLES: Mutex<Option<Samples>> = Mutex::new(None);
+    // Present owns the history. Neither submit nor a COPY worker takes this
+    // lock, and a concurrent present may skip a sample.
+    let Ok(mut samples) = SAMPLES.try_lock() else { return };
+    if !enabled {
+        TRACKING.store(false, Relaxed);
+        if let Some(samples) = samples.as_mut()
+            && !samples.window.is_empty()
+        {
+            samples.window.clear();
+            samples.contention = Contention::default();
+            CONTENDED.store(false, Relaxed);
+        }
+        return;
+    }
+    let now = crate::host::now_us();
+    let waited = WAITED_US.load(Relaxed);
+    TRACKING.store(true, Relaxed);
+    let samples = samples.get_or_insert_with(Samples::default);
+    if let Some(&(last, _)) = samples.window.back()
+        && samples.contention.active
+    {
+        samples.mode_us += now - last;
+    }
+    samples.window.push_back((now, waited));
+    while samples.window.get(1).is_some_and(|&(at, _)| now - at >= SECOND) {
+        samples.window.pop_front();
+    }
+    if let Some(&(start, waited_then)) = samples.window.front() {
+        samples.contention.update(now, contended(waited.wrapping_sub(waited_then), now - start, wait_pct()));
+    }
+    CONTENDED.store(samples.contention.active, Relaxed);
+    if now - samples.reported >= 5 * SECOND {
+        samples.reported = now;
+        tracing::info!(
+            active = samples.contention.active,
+            contended_ms = samples.mode_us / 1000,
+            deferred_bytes = DEFERRED_BYTES.load(Relaxed),
+            spaced_batches = SPACED_BATCHES.load(Relaxed),
+            "texture COPY admission since the start"
+        );
+    }
+}
+
+fn reservation(in_flight: u64, bytes: u64, limit: u64) -> Option<u64> {
+    in_flight.checked_add(bytes).filter(|&total| total <= limit)
+}
+
+fn remaining_gap(now: u64, last: Option<u64>, gap: u64) -> u64 {
+    last.map_or(0, |last| gap.saturating_sub(now - last))
+}
+
+/// Shared only by the two COPY workers, at queue submission itself. A
+/// worker's fence wait is outside this lock.
+static LAST_SEND: Mutex<Option<u64>> = Mutex::new(None);
 
 /// Whether it is on (`VICTORY_UPLOAD_AHEAD`; off).
 pub(crate) fn on() -> bool {
@@ -130,11 +263,23 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         copy.ahead.store(LISTED, Relaxed);
         return turned_down();
     };
+    let bytes = staging.read as u64;
+    let contained = CONTENDED.load(Relaxed) && admit();
+    if contained {
+        let limit = most.min(admit_bytes());
+        if BYTES.fetch_update(Relaxed, Relaxed, |used| reservation(used, bytes, limit)).is_err() {
+            DEFERRED_BYTES.fetch_add(bytes, Relaxed);
+            copy.ahead.store(LISTED, Relaxed);
+            return turned_down();
+        }
+    }
     if super::no_wait() && super::fill_unlocked() {
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
     }
     let job = Arc::new(Job { staging, copy, asked: std::time::Instant::now(), then: Mutex::new(Some(Vec::new())) });
-    BYTES.fetch_add(job.staging.read as u64, Relaxed);
+    if !contained {
+        BYTES.fetch_add(bytes, Relaxed);
+    }
     {
         let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         way.push((job.copy.serial, job.clone()));
@@ -241,7 +386,7 @@ impl Worker {
         }
     }
 
-    fn work(self) {
+    fn work(mut self) {
         let mut value = 0;
         loop {
             let mut jobs = Vec::new();
@@ -259,19 +404,15 @@ impl Worker {
                 }
             }
             value += 1;
-            if let Err(e) = self.copy(&jobs, value) {
-                tracing::warn!(error = %e, "uploads ahead did not run");
-            }
+            self.copy(&jobs, value).unwrap_or_else(|e| {
+                crate::host::fail(format_args!("background texture upload failed ({} textures, fence {value}): {e}", jobs.len()))
+            });
             finish(jobs);
         }
     }
 
-    fn copy(&self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
-        for job in jobs {
-            job.staging.refresh();
-        }
-        // SAFETY: this worker's allocator and list, whose last submission has
-        // run; the jobs hold what the list names until after the wait.
+    fn record_batch(&self, jobs: &[Arc<Job>]) -> windows::core::Result<ID3D12CommandList> {
+        // SAFETY: this worker owns the allocator and list, and its previous batch has completed.
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
@@ -279,14 +420,69 @@ impl Worker {
                 job.record(&self.list);
             }
             self.list.Close()?;
+            self.list.cast()
+        }
+    }
+
+    fn copy(&mut self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
+        for job in jobs {
+            job.staging.refresh();
+        }
+        let list = self.record_batch(jobs).or_else(|error| {
+            // Nothing was submitted. A list that failed Close cannot be reset.
+            let host = crate::host::host().ok_or_else(|| error.clone())?;
+            // SAFETY: querying the existing device before retrying on it.
+            unsafe { host.device.GetDeviceRemovedReason()? };
+            tracing::warn!(%error, "retrying background texture upload with a new copy list");
+            *self = Self::new(&host.device, self.queue.clone())?;
+            self.record_batch(jobs)
+        })?;
+        // SAFETY: the jobs hold the copy resources until this worker confirms its fence.
+        unsafe {
+            let lists = [Some(list)];
+            let mut last = admit().then(|| LAST_SEND.lock().unwrap_or_else(|e| e.into_inner()));
+            if let Some(last) = last.as_deref()
+                && CONTENDED.load(Relaxed)
+            {
+                let gap = remaining_gap(crate::host::now_us(), *last, gap_us());
+                if gap != 0 {
+                    SPACED_BATCHES.fetch_add(1, Relaxed);
+                    let began = crate::host::now_us();
+                    while admit() && CONTENDED.load(Relaxed) {
+                        let left = gap.saturating_sub(crate::host::now_us() - began);
+                        if left == 0 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_micros(left.min(33_000)));
+                    }
+                }
+            }
             crate::host::before_send(&self.queue);
-            self.queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
+            self.queue.ExecuteCommandLists(&lists);
+            if let Some(last) = last.as_deref_mut() {
+                *last = Some(crate::host::now_us());
+            }
+            drop(last);
             self.queue.Signal(&self.fence, value)?;
             // (Without an event: this waits.)
             self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
+            verify_copy_fence(value, self.fence.GetCompletedValue())?;
         }
         Ok(())
     }
+}
+
+fn verify_copy_fence(expected: u64, completed: u64) -> windows::core::Result<()> {
+    if completed == u64::MAX {
+        return Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED.into());
+    }
+    if completed < expected {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            format!("copy fence reached {completed}, expected {expected}"),
+        ));
+    }
+    Ok(())
 }
 
 impl Job {
@@ -310,7 +506,7 @@ impl Job {
                 },
             };
             // SAFETY: the caller's.
-            unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
+            { let _m = crate::marks::copy(list, "ours: texture ahead upload"); unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) }; }
         }
     }
 }
@@ -371,12 +567,67 @@ pub(crate) fn fresh() -> AtomicU8 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_completed_copy_fence_can_publish_textures() {
+        assert!(verify_copy_fence(17, 16).is_err());
+        assert!(verify_copy_fence(17, u64::MAX).is_err());
+        assert!(verify_copy_fence(17, 17).is_ok());
+        assert!(verify_copy_fence(17, 18).is_ok());
+    }
+
+    #[test]
+    fn a_quiet_card_admits_everything() {
+        assert!(!contended(24, 100, 25));
+        assert!(!contended(25, 100, 25));
+        assert!(!contended(u64::MAX, 0, 25));
+    }
+
+    #[test]
+    fn a_waiting_submitter_holds_uploads_back() {
+        assert!(contended(26, 100, 25));
+        assert!(contended(u64::MAX, u64::MAX, 25));
+        assert!(!contended(u64::MAX, u64::MAX, 100));
+    }
+
+    #[test]
+    fn contention_needs_two_quiet_seconds_to_clear() {
+        let mut state = Contention::default();
+        state.update(0, true);
+        assert!(state.active);
+        state.update(SECOND, false);
+        state.update(2 * SECOND, true);
+        state.update(3 * SECOND, false);
+        state.update(5 * SECOND - 1, false);
+        assert!(state.active);
+        state.update(5 * SECOND, false);
+        assert!(!state.active);
+    }
+
+    #[test]
+    fn the_contended_queue_admits_only_what_fits() {
+        let limit = 16 << 20;
+        assert_eq!(reservation(limit - 1, 1, limit), Some(limit));
+        assert_eq!(reservation(limit, 1, limit), None);
+        assert_eq!(reservation(limit, 1, MOST), Some(limit + 1));
+        assert_eq!(reservation(MOST, 1, MOST), None);
+        assert_eq!(reservation(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn two_copy_workers_share_the_same_gap() {
+        let gap = 33_000;
+        assert_eq!(remaining_gap(100, None, gap), 0);
+        assert_eq!(remaining_gap(100, Some(100), gap), gap);
+        assert_eq!(remaining_gap(33_099, Some(100), gap), 1);
+        assert_eq!(remaining_gap(33_100, Some(100), gap), 0);
+    }
+
     /// The texels of a placed texture arrive by the copy queue, all levels of
     /// them, and what waits for them is called then; a second asking finds the
     /// first on its way, and a later one is the list's.
     #[test]
     fn a_placed_texture_is_filled_ahead_of_the_lists() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        use crate::memcalls::sys::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         let Some(host) = crate::host::host() else { return };
         // 256x256 BC7, nine levels.
         let desc = [3u32, 0, 0, 0, 256, 0, 256, 0x9_0001, 98, 1, 0, 0x105, 0, 0];
@@ -454,7 +705,7 @@ mod tests {
     #[test]
     fn drain_waits_until_then_callbacks_have_run() {
         use std::sync::atomic::AtomicBool;
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        use crate::memcalls::sys::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         let Some(_host) = crate::host::host() else { return };
         let desc = [3u32, 0, 0, 0, 128, 0, 128, 0x8_0001, 98, 1, 0, 0x105, 0, 0];
         let whole = crate::resource::placed_bytes(&desc).unwrap() as usize;

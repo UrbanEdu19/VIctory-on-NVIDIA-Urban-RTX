@@ -188,6 +188,45 @@ pub fn home_override() -> Option<PathBuf> {
     std::env::var_os("VICTORY_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// Whether `dir` can be made (or is there) and written in.
+fn writable(dir: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".victory-write-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// With no `VICTORY_HOME`: when `%LOCALAPPDATA%\victory` cannot be made or written in
+/// (os error 5 on a PC where Explorer makes it: a process at low integrity, started from a
+/// sandbox or some download managers, or a deny entry on the folder), `VICTORY_HOME` is set
+/// to `%USERPROFILE%\AppData\LocalLow\victory`, which such a process can write. Returns
+/// the folder taken, to say. Call before any other thread starts (it sets the environment).
+///
+/// # Safety
+/// No other thread may read or write the environment meanwhile.
+pub unsafe fn home_fallback() -> Option<PathBuf> {
+    if home_override().is_some() {
+        return None;
+    }
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?).join("victory");
+    if writable(&local) {
+        return None;
+    }
+    let low = PathBuf::from(std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())?)
+        .join("AppData")
+        .join("LocalLow")
+        .join("victory");
+    if !writable(&low) {
+        return None;
+    }
+    // SAFETY: the caller's.
+    unsafe { std::env::set_var("VICTORY_HOME", &low) };
+    Some(low)
+}
+
 /// `%LOCALAPPDATA%/victory/<name>` (elsewhere the XDG or home cache), or
 /// `VICTORY_HOME/<name>`.
 fn default_dir(name: &str) -> Result<PathBuf> {

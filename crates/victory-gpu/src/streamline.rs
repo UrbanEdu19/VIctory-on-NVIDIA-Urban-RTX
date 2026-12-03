@@ -55,7 +55,7 @@ pub const DEFAULT_DIR: &str = r"C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64";
 const INTERPOSER: &str = "sl.interposer.dll";
 /// The project id NGX is given (engine "custom", no NVIDIA application id).
 const PROJECT_ID: &CStr = c"6f0d7b2e-3a41-4c1e-9b57-2d8e4f1a9c30";
-const ENGINE_VERSION: &CStr = c"VIctory 0.1";
+const ENGINE_VERSION: &CStr = c"Victory 0.1";
 /// The viewport of the upscaling; frame generation wants 0.
 const VIEWPORT_DLSS: u32 = 1;
 const VIEWPORT_FG: u32 = 0;
@@ -292,6 +292,13 @@ unsafe impl Sync for Proxies {}
 static PROXIES: OnceLock<Proxies> = OnceLock::new();
 /// Our present goes through Streamline's swap chain.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
+
+/// Whether our swap chain is Streamline's proxy: its present is Streamline's
+/// to look at, whether or not frame generation runs (`crate::host`'s pace
+/// leaves such presents alone).
+pub(crate) fn swap_chain_proxied() -> bool {
+    SWAP_CHAIN_PROXIED.load(Acquire)
+}
 /// Our swap chain is Streamline's proxy of it ([`present_hooked`]).
 static PRESENT_HOOKED: AtomicBool = AtomicBool::new(false);
 
@@ -388,13 +395,13 @@ static FG_SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// [`check`] presents from its one thread, with nothing else submitting.
 static CHECKING: AtomicBool = AtomicBool::new(false);
-/// MFG Unlocker is in this process: [`load_mod`] loaded it. Its wrapping of NVIDIA's frame
+/// MFG Unlocker is in this process: [`load_mfg`] loaded it. Its wrapping of NVIDIA's frame
 /// generation is what may make DLSS Frame Generation run on a card the driver says has none.
 /// The launcher's variable alone proves nothing — the DLL can fail to load, and the launcher
 /// only reports that on the console.
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
-/// Whether MFG Unlocker actually loaded here ([`load_mod`]).
+/// Whether MFG Unlocker actually loaded here ([`load_mfg`]).
 pub fn mfg_loaded() -> bool {
     MFG_LOADED.load(Acquire)
 }
@@ -1007,16 +1014,34 @@ pub fn highest_shader_model() -> Option<(u32, u32)> {
         let mut device: Option<ID3D12Device> = None;
         // As the title's device (`host::create`): on the first adapter where
         // the card takes none.
-        if let Some((adapter, ..)) = victory_shader::emit::host::hardware_adapter() {
-            let _ = D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device);
-        }
+        let _ = D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device);
         if device.is_none() {
-            let adapter = CreateDXGIFactory1::<IDXGIFactory1>().ok()?.EnumAdapters1(0).ok()?;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).ok()?;
+            let fallback = CreateDXGIFactory1::<IDXGIFactory1>().ok()?.EnumAdapters1(0).ok()?;
+            D3D12CreateDevice(&fallback, D3D_FEATURE_LEVEL_11_0, &mut device).ok()?;
         }
         device?
     };
     device_shader_model(&device)
+}
+
+/// Whether the card the title's device is made on runs DXR 1.1 (`RayQuery`, as hardware ray
+/// tracing needs, `crate::hwrt::supported`), from a device made for the question as
+/// [`highest_shader_model`] does, and for the same reason in a process of its own
+/// (`victory hardware-rt`). `None`: no device.
+pub fn card_hardware_rt() -> Option<bool> {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    let (adapter, _) = game_adapter()?;
+    // SAFETY: a plain D3D12 call with an owned result.
+    let device = unsafe {
+        let mut device: Option<ID3D12Device> = None;
+        let _ = D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device);
+        if device.is_none() {
+            let fallback = CreateDXGIFactory1::<IDXGIFactory1>().ok()?.EnumAdapters1(0).ok()?;
+            D3D12CreateDevice(&fallback, D3D_FEATURE_LEVEL_11_0, &mut device).ok()?;
+        }
+        device?
+    };
+    Some(crate::hwrt::supported(&device))
 }
 
 /// The PC's RAM in bytes and its page files as Windows keeps them (`PagingFiles`
@@ -1088,10 +1113,19 @@ pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
         tracing::warn!(dll = %path.display(), code, "{what}: did not load");
         Err(code)
     } else {
-        MFG_LOADED.store(true, Release);
         tracing::info!(dll = %path.display(), "{what}: loaded");
         Ok(())
     }
+}
+
+/// [`load_mod`] for MFG Unlocker itself, which [`mfg_loaded`] then tells. Any other mod (one of
+/// `victory\mods`) loaded with [`load_mod`] counted as MFG Unlocker: the start notice said frame
+/// generation was unlocked by a mod, and the card's own answer about DLSS Frame Generation was
+/// passed over.
+pub fn load_mfg(what: &str, path: &Path) -> Result<(), u32> {
+    load_mod(what, path)?;
+    MFG_LOADED.store(true, Release);
+    Ok(())
 }
 
 /// The Authenticode signature of `path` (NVIDIA signs its DLLs), checked
@@ -1124,7 +1158,19 @@ pub fn verify_signature(path: &Path) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!("{} is not validly signed ({:#x})", path.display(), code as u32))
+        Err(format!("{} is not validly signed ({:#x}: {})", path.display(), code as u32, signature_trouble(code as u32)))
+    }
+}
+
+/// What a `WinVerifyTrust` failure means for the player: #134 read
+/// "not validly signed" for 0x80092003, a file Windows could not read.
+fn signature_trouble(code: u32) -> &'static str {
+    match code {
+        0x8009_2003 => "Windows could not read the file: it is missing, cut short or blocked; copy it again from its download",
+        0x800B_0100 => "the file has no signature: it is not the vendor's DLL",
+        0x8009_6010 => "the file was changed after it was signed: copy it again from its download",
+        0x800B_0109 | 0x800B_010A => "the signature's certificate is not trusted on this PC",
+        _ => "replace the file with the vendor's own copy",
     }
 }
 
@@ -1216,6 +1262,9 @@ pub fn upscaling() -> bool {
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let plan = PLAN.get()?;
     let sl = SL.get()?;
+    // NGX and CUDA reserve tens of GB of address space as they load; with
+    // `VICTORY_DLSS_WINDOW_HOLD=1` none of it in the title's window (#238).
+    let _window = crate::title_window::hold();
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
     if code != 0 {
@@ -1463,7 +1512,8 @@ pub fn upscale(up: &Upscale) -> Taken {
     let plan = PLAN.get();
     let dlss = plan.is_some_and(|p| p.dlss) && DLSS_READY.load(Acquire);
     // (FSR 3 frame generation reads the same inputs at the present.)
-    let framegen = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire) || fsr::noting();
+    let native_fg = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire);
+    let framegen = native_fg || fsr::noting();
     if !dlss && !framegen {
         return Taken::No(if plan.is_none() {
             "Streamline is not loaded"
@@ -1481,14 +1531,24 @@ pub fn upscale(up: &Upscale) -> Taken {
         return Taken::No(why);
     }
     let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
+    let snapshot = native_fg && dlss && fg_snapshots_enabled();
     let up = *up;
     let asked = crate::list::external(
         up.list,
         Box::new(move |host| {
-            if framegen {
-                note(host, &up, id);
+            // Mode 2: DLSS frame generation reads depth and motion vectors
+            // at the present, after the title may have given their tiles to
+            // other textures: aliased ones are copied here, where the
+            // title's upscaling reads them, and the present reads the copies.
+            let snapshot = snapshot || (native_fg && fg_inputs_aliased(&up));
+            if framegen && !snapshot {
+                note(host, &up, id, false);
             }
-            dlss && evaluate(host, &up, id)
+            let evaluated = dlss && evaluate(host, &up, id);
+            if snapshot && (evaluated || !dlss) {
+                note(host, &up, id, true);
+            }
+            evaluated
         }),
     );
     if !asked {
@@ -1521,7 +1581,8 @@ pub fn record_host_upscale(
         return false;
     }
     let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
-    crate::list::external(up.list, Box::new(move |host| {
+    // (The title's upscaling, at its place: `crate::alias_rt::Site::HostUpscale`.)
+    crate::list::external(up.list, Box::new(move |host| crate::alias_rt::layer(crate::alias_rt::Site::HostUpscale, || {
         let mut textures = std::array::from_fn(|_| None);
         for (i, (resource, state)) in up.resources.into_iter().enumerate() {
             if resource.is_null() {
@@ -1542,12 +1603,12 @@ pub fn record_host_upscale(
         if record(&host.list, textures) {
             crate::external::output_written(up.resources[OUTPUT].0);
             if fsr::noting() {
-                note(host, &up, id);
+                note(host, &up, id, false);
             }
         }
         // The SDK may have changed bindings before reporting a dispatch error.
         true
-    }))
+    })))
 }
 
 /// Waits for submitted host-upscaler work before destroying its context.
@@ -1583,7 +1644,7 @@ fn validate(up: &Upscale) -> Result<(), &'static str> {
 
 /// Frame generation: what the present after this list's submission tags,
 /// noted on the host list ([`submitted`] then makes it the latest).
-fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
+fn note(host: &crate::host::HostList, up: &Upscale, id: u64, snapshot: bool) {
     let (Some(depth), Some(motion)) =
         (crate::resource::host_copy(up.resources[DEPTH].0), crate::resource::host_copy(up.resources[MOTION].0))
     else {
@@ -1591,6 +1652,14 @@ fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
             once!(warn, "FSR 4: upscale depth or motion has no host copy");
         }
         return;
+    };
+    let (depth, motion) = if snapshot {
+        let Some(copy) = snapshot_fg_inputs(host, up, [&depth.texture, &motion.texture]) else {
+            return;
+        };
+        (Source::Snapshot(copy.clone(), 0), Source::Snapshot(copy, 1))
+    } else {
+        (Source::Host(depth), Source::Host(motion))
     };
     if fsr::ml_active() {
         static FIRST: std::sync::Once = std::sync::Once::new();
@@ -1600,10 +1669,150 @@ fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
         });
     }
     let mut pending = pending();
-    pending.retain(|n| id.saturating_sub(n.id) < 16);
-    pending.push(Noted { id, depth: Source::Host(depth), motion: Source::Host(motion), camera: up.camera, frame_ms: up.frame_ms, view_space_to_meters: up.view_space_to_meters, pose: None });
+    pending.push(Noted {
+        id,
+        depth,
+        motion,
+        camera: up.camera,
+        frame_ms: up.frame_ms,
+        view_space_to_meters: up.view_space_to_meters,
+        pose: None,
+    });
     drop(pending);
     host.mark_upscale(id);
+}
+
+/// Mode 2: whether the upscaling's depth or motion vectors are aliased
+/// textures, whose tiles the title may give to other textures before the
+/// present (`crate::alias_rt::strict`).
+fn fg_inputs_aliased(up: &Upscale) -> bool {
+    crate::alias_rt::strict()
+        && [DEPTH, MOTION]
+            .iter()
+            .any(|&i| crate::resource::host_copy(up.resources[i].0).is_some_and(|t| t.aliased_rt.is_some()))
+}
+
+fn fg_snapshots_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("VICTORY_FRAMEGEN_SNAPSHOT").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Depth and motion as DLSS saw them, before another title pass can reuse the textures.
+pub(crate) struct FgSnapshot {
+    descriptions: [D3D12_RESOURCE_DESC; 2],
+    textures: [ID3D12Resource; 2],
+    retire_after: AtomicU64,
+}
+
+// SAFETY: D3D12 resources are free-threaded.
+unsafe impl Send for FgSnapshot {}
+unsafe impl Sync for FgSnapshot {}
+
+static FG_SNAPSHOT_FENCE: OnceLock<ID3D12Fence> = OnceLock::new();
+static FG_SNAPSHOT_NEXT_PRESENT: AtomicU64 = AtomicU64::new(0);
+static FG_SNAPSHOT_SIGNALLED: AtomicU64 = AtomicU64::new(0);
+
+fn snapshot_presented(snapshot: Option<&FgSnapshot>) {
+    // The presenter serializes these calls. One successful signal covers
+    // every earlier read on the same queue, including after a failed signal.
+    if let Some(snapshot) = snapshot {
+        let value = FG_SNAPSHOT_NEXT_PRESENT.fetch_add(1, Relaxed) + 1;
+        snapshot.retire_after.store(value, Release);
+    }
+    let value = FG_SNAPSHOT_NEXT_PRESENT.load(Relaxed);
+    if value == FG_SNAPSHOT_SIGNALLED.load(Relaxed) {
+        return;
+    }
+    let Some(host) = crate::host::host() else { return };
+    let fence = FG_SNAPSHOT_FENCE.get().or_else(|| {
+        // SAFETY: the host device is live.
+        let fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+        let _ = FG_SNAPSHOT_FENCE.set(fence);
+        FG_SNAPSHOT_FENCE.get()
+    });
+    // DLSS-G blocks this queue until it finishes reading the tagged inputs.
+    // SAFETY: the queue and fence are live and this is after Present.
+    if fence.is_some_and(|fence| unsafe { host.queue().Signal(fence, value) }.is_ok()) {
+        FG_SNAPSHOT_SIGNALLED.store(value, Relaxed);
+    } else {
+        once!(warn, "DLSS Frame Generation: could not signal the input snapshot fence");
+    }
+}
+
+fn snapshot_fg_inputs(
+    list: &crate::host::HostList,
+    up: &Upscale,
+    sources: [&ID3D12Resource; 2],
+) -> Option<Arc<FgSnapshot>> {
+    let device = &crate::host::host()?.device;
+    let snapshot = fg_snapshot(device, sources)?;
+    for (index, input) in [DEPTH, MOTION].into_iter().enumerate() {
+        let (resource, state) = up.resources[input];
+        // (The layer's own copy, made where the title's upscaling reads
+        // these: `crate::alias_rt::Site::FgSnapshot`.)
+        crate::alias_rt::layer(crate::alias_rt::Site::FgSnapshot, || {
+            crate::list::ensure_state(list, resource, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
+            // SAFETY: the source is in COPY_SOURCE and the matching snapshot is in COPY_DEST.
+            unsafe { list.list.CopyResource(&snapshot.textures[index], sources[index]) };
+            // (Back to the state the evaluation reads it in: no use.)
+            crate::alias_rt::restoring(|| crate::list::ensure_state(list, resource, plan::input_state(state)));
+        });
+    }
+    // The preceding list commands may still write the snapshots after their IDs
+    // leave the pending queue. Hold them until this recording is reset.
+    list.keep_fg_snapshot(snapshot.clone());
+    Some(snapshot)
+}
+
+fn fg_snapshot(device: &ID3D12Device, sources: [&ID3D12Resource; 2]) -> Option<Arc<FgSnapshot>> {
+    static POOL: Mutex<Vec<Arc<FgSnapshot>>> = Mutex::new(Vec::new());
+    const MAX_SNAPSHOTS: usize = 8;
+    // SAFETY: both resources are live.
+    let descriptions = sources.map(|source| unsafe { source.GetDesc() });
+    if descriptions.iter().any(|d| {
+        d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || d.DepthOrArraySize != 1
+            || d.MipLevels != 1
+            || d.SampleDesc.Count != 1
+    }) {
+        once!(warn, ?descriptions, "DLSS Frame Generation: cannot snapshot these depth and motion textures");
+        return None;
+    }
+    let mut pool = lock(&POOL);
+    if let Some(free) = pool.iter().find(|s| Arc::strong_count(s) == 1 && s.descriptions == descriptions) {
+        return Some(free.clone());
+    }
+    // The queue orders writes to reused textures behind frame generation.
+    // Releasing a texture when its description changes also needs GPU completion.
+    let finished = FG_SNAPSHOT_FENCE.get().map_or(0, |fence| {
+        // SAFETY: the fence is live.
+        unsafe { fence.GetCompletedValue() }
+    });
+    pool.retain(|s| Arc::strong_count(s) > 1 || s.descriptions == descriptions || s.retire_after.load(Acquire) > finished);
+    if pool.len() >= MAX_SNAPSHOTS {
+        once!(warn, "DLSS Frame Generation: all input snapshots are in flight");
+        return None;
+    }
+    let make = |d: D3D12_RESOURCE_DESC| {
+        texture(
+            device,
+            [d.Width as u32, d.Height],
+            d.Format,
+            d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            COPY_DEST,
+        )
+    };
+    let (depth, motion) = match (make(descriptions[0]), make(descriptions[1])) {
+        (Ok(depth), Ok(motion)) => (depth, motion),
+        (Err(error), _) | (_, Err(error)) => {
+            once!(warn, %error, "DLSS Frame Generation: could not allocate an input snapshot");
+            return None;
+        }
+    };
+    let snapshot = Arc::new(FgSnapshot { descriptions, textures: [depth, motion], retire_after: AtomicU64::new(0) });
+    pool.push(snapshot.clone());
+    once!(info, "DLSS Frame Generation: using snapshots of depth and motion from the upscaling pass");
+    Some(snapshot)
 }
 
 /// The inputs of an upscaling for frame generation.
@@ -1629,9 +1838,22 @@ pub(crate) struct Inputs {
 }
 
 impl Source {
+    /// A host texture read at the present where the console does not read
+    /// it: an aliased one must still hold its tiles (mode 2's check,
+    /// `crate::alias_rt::Site::FgPresent`; snapshots are ours).
+    fn check_present(&self) {
+        if let Source::Host(t) = self
+            && let Some(fp) = &t.aliased_rt
+        {
+            crate::alias_rt::present_read(t.serial, fp);
+        }
+    }
+
     fn current(&self) -> (ID3D12Resource, u32) {
+        self.check_present();
         match self {
             Source::Host(t) => (t.texture.clone(), t.state.load(Relaxed)),
+            Source::Snapshot(s, index) => (s.textures[*index].clone(), COPY_DEST),
             Source::Fixed(t, state) => (t.clone(), *state),
         }
     }
@@ -1839,13 +2061,16 @@ const SCENE_UPSCALED_MS: u64 = 250;
 #[derive(Clone)]
 enum Source {
     Host(Arc<crate::resource::HostTexture>),
+    Snapshot(Arc<FgSnapshot>, usize),
     Fixed(ID3D12Resource, u32),
 }
 
 impl Source {
     fn tagged(&self) -> abi::Resource {
+        self.check_present();
         match self {
             Source::Host(t) => abi::Resource::texture(t.texture.as_raw(), t.state.load(Relaxed)),
+            Source::Snapshot(s, index) => abi::Resource::texture(s.textures[*index].as_raw(), COPY_DEST),
             Source::Fixed(t, state) => abi::Resource::texture(t.as_raw(), *state),
         }
     }
@@ -1863,14 +2088,24 @@ fn pending() -> std::sync::MutexGuard<'static, Vec<Noted>> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn take_pending(id: u64) -> Option<Noted> {
+    if id == 0 {
+        return None;
+    }
+    let mut pending = pending();
+    let at = pending.iter().position(|n| n.id == id)?;
+    Some(pending.swap_remove(at))
+}
+
+/// The list discarded this upscaling before it could be submitted.
+pub(crate) fn discard_pending(id: u64) {
+    drop(take_pending(id));
+}
+
 /// A host list that recorded upscaling `id` is submitted (in submission
 /// order, before the present that follows it).
 pub(crate) fn submitted(id: u64, camera: Option<fsr::camera::Recording>) {
-    let mut noted = if id == 0 { None } else {
-        let mut pending = pending();
-        let at = pending.iter().position(|n| n.id == id);
-        at.map(|i| pending.swap_remove(i))
-    };
+    let mut noted = take_pending(id);
     if let Some(camera) = camera {
         let expected = noted.as_ref().map(|n| (n.camera.render, n.camera.jitter));
         let pose = camera.submitted(expected);
@@ -1908,27 +2143,45 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
             && (i != EXPOSURE || camera.flags & plan::FFX_AUTO_EXPOSURE == 0)
     };
     let mut textures: Textures = Default::default();
-    for i in [COLOUR, DEPTH, MOTION, EXPOSURE, REACTIVE, OUTPUT] {
-        if !used(i) {
-            continue;
+    // (Recorded where the title's FidelityFX dispatch is, in its list's
+    // order: these are the dispatch's own inputs, read where the console
+    // reads them, `crate::alias_rt::Site::Dlss`; not at the frame's end.)
+    let prepared = crate::alias_rt::layer(crate::alias_rt::Site::Dlss, || {
+        for i in [COLOUR, DEPTH, MOTION, EXPOSURE, REACTIVE, OUTPUT] {
+            if !used(i) {
+                continue;
+            }
+            let (resource, state) = up.resources[i];
+            if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
+                return Err("an input could not be prepared");
+            }
+            let wanted = if i == OUTPUT { plan::output_state(state) } else { plan::input_state(state) };
+            let Some((texture, legal)) = crate::external::host_texture(host, resource, wanted) else {
+                return Err("a texture has no host copy");
+            };
+            if legal != wanted {
+                return Err("a texture cannot be in the state DLSS needs");
+            }
+            textures[i] = Some((texture, legal));
         }
-        let (resource, state) = up.resources[i];
-        if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
-            return fail("an input could not be prepared");
-        }
-        let wanted = if i == OUTPUT { plan::output_state(state) } else { plan::input_state(state) };
-        let Some((texture, legal)) = crate::external::host_texture(host, resource, wanted) else {
-            return fail("a texture has no host copy");
-        };
-        if legal != wanted {
-            return fail("a texture cannot be in the state DLSS needs");
-        }
-        textures[i] = Some((texture, legal));
+        Ok(())
+    });
+    if let Err(why) = prepared {
+        return fail(why);
     }
-    let recorded = match record(host.list.as_raw(), &textures, &camera, up.pre_exposure, id) {
+    // (`VICTORY_CARD_TIMES=1`: the evaluation's own time on the card.)
+    let timed = crate::cardmeter::begin(&host.list, crate::cardmeter::Kind::Own(crate::cardmeter::Own::Dlss));
+    let recorded = record(host.list.as_raw(), &textures, &camera, up.pre_exposure, id);
+    crate::cardmeter::end(&host.list, timed);
+    let recorded = match recorded {
         Ok(recorded) => recorded,
         Err(why) => return fail(&why),
     };
+    // VICTORY_SHARPEN (crate::sharpen): NIS sharpening of what DLSS just wrote, before the
+    // title tone-maps it and draws its interface. Off (0, the default): one atomic load.
+    if let Some((output, state)) = textures[OUTPUT].as_ref() {
+        crate::sharpen::after_dlss(host, output, *state, camera.output);
+    }
     crate::external::output_written(up.resources[OUTPUT].0);
     EVALUATED.fetch_add(1, Relaxed);
     let all = EVALUATED_ALL.fetch_add(1, Relaxed) + 1;
@@ -2041,6 +2294,14 @@ fn record(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exp
     record_mode(list, textures, camera, pre_exposure, id, None)
 }
 
+/// `VICTORY_DLSS_PLANES_ORDER=1` (read once; off by default): DLSS upscaling
+/// is told the camera's planes in order, nearer first ([`plan::Camera::for_upscaling`];
+/// from stasadance's PR #3743 on the old GitHub repo), and its constants are logged
+/// 8 in a row every 240 upscalings. Unset or any other value: the planes as named.
+fn dlss_planes_order_on() -> bool {
+    crate::asked_for!("VICTORY_DLSS_PLANES_ORDER")
+}
+
 fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exposure: f32, id: u64, selected: Option<u32>) -> Result<Recorded, String> {
     let (Some(plan), Some(sl), Some(functions)) = (PLAN.get(), SL.get(), FUNCTIONS.get()) else {
         return Err("Streamline is not ready".into());
@@ -2142,7 +2403,33 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     calls.last = Some((mode, camera.render, output));
     *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
-    let constants = camera.constants(plan.asked.jitter, plan.asked.mvec);
+    // `VICTORY_DLSS_PLANES_ORDER=1` (read once, off by default; from
+    // stasadance's PR #3743 on the old GitHub repo, a48d4df058 + 29cdc4af46): the nearer
+    // plane as the near one, as frame generation has it. The title names the
+    // far plane first (near 10000, far 0.05, inverted depth), which as named
+    // made an endless projection from 10000 on and DLSS linearised depth
+    // against it (a smear, worst where depth tells most apart). Off: the
+    // planes as named, as upscaling was recorded before.
+    let in_order = dlss_planes_order_on();
+    let constants = camera.for_upscaling(in_order).constants(plan.asked.jitter, plan.asked.mvec);
+    if in_order {
+        // The jitter sequence and the rest of what upscaling is told, now and then: a smear
+        // that comes and goes is matched to these by time.
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Relaxed);
+        if n % 240 < 8 {
+            tracing::info!(
+                n,
+                render = ?camera.render,
+                jitter = ?constants.jitter_offset,
+                mvec_scale = ?constants.mvec_scale,
+                reset = constants.reset,
+                near = constants.camera_near,
+                far = constants.camera_far,
+                "DLSS: upscaling constants (8 in a row every 240)"
+            );
+        }
+    }
     // SAFETY: constants for this frame and viewport.
     let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
     if code != 0 {
@@ -2315,11 +2602,18 @@ pub(crate) fn before_target_draw(
     }
     let began = std::time::Instant::now();
     let id = HUD_NEXT_ID.fetch_add(1, Relaxed) + 1;
+    // Mode 2: an aliased target is read only if this list shows it still
+    // holds its tiles (the scene's composite drew it in this list, nothing
+    // on its pages since); else no copy for this frame (counted).
+    if !list.layer_may_read(target, crate::alias_rt::Site::HudCopy) {
+        return;
+    }
     let Some(copy) = hudless_texture(texture, id) else { return };
     // The target as a copy's source: the composite's own preparation makes
     // it a render target again.
     const COPY_SOURCE: u32 = 0x800;
-    crate::list::ensure_state(list, target, COPY_SOURCE);
+    // (The layer's own copy, `crate::alias_rt::Via::Layer`.)
+    crate::alias_rt::layer(crate::alias_rt::Site::HudCopy, || crate::list::ensure_state(list, target, COPY_SOURCE));
     // SAFETY: an open list; the source is in the copy source state in it,
     // ours stays a copy's destination; same size, one level, formats of one
     // family.
@@ -2426,6 +2720,7 @@ pub(crate) struct Planes<'a> {
 pub(crate) struct Presenting {
     token: *mut abi::FrameToken,
     frame: u32,
+    snapshot: Option<Arc<FgSnapshot>>,
 }
 
 /// Before our swap chain's Present of title frame `frame`: with frame
@@ -2487,8 +2782,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
             .map(|n| (n.id, n.depth.clone(), n.motion.clone(), n.camera))
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+    let mut snapshot = None;
     let on = if let Some((id, depth, motion, camera)) = fresh {
         PRESENTED_ID.store(id, Relaxed);
+        if let Source::Snapshot(copy, _) = &depth {
+            snapshot = Some(copy.clone());
+        }
         let plan = PLAN.get()?;
         // (Frame generation reads the camera's planes and matrices: the
         // nearer plane is the near one, whichever way the title names them.)
@@ -2505,10 +2804,14 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         ];
         // Two planes: the scene is the colour without the interface, the
         // interface plane its colour and alpha (premultiplied, as `compose`
-        // blends it).
+        // blends it). On an HDR output the interface plane is SDR and the
+        // back buffer PQ, so only the scene (PQ, as the back buffer) is
+        // tagged and frame generation finds the interface by the difference.
         if let Some((over, over_state)) = planes.overlay {
             resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.size));
-            resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.size));
+            if !crate::host::hdr_active() {
+                resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.size));
+            }
         } else if let Some(copy) = &hudless {
             // One plane with the interface drawn into it: the copy taken in
             // front of the interface composite (ours, always a copy's
@@ -2579,7 +2882,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         set_reflex(functions, wanted != 0);
         calls.reflex_on = wanted != 0;
     }
-    let on = on && wanted != 0;
+    let on = on && wanted != 0 && !crate::frame::pause_idle_active();
     let times = if on { wanted } else { 0 };
     if on != calls.framegen_on || times != calls.framegen_times {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
@@ -2587,7 +2890,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         // than this card and driver generate (the state says how many: 5 on an RTX 50).
         // The state is asked with the options the switch sets: the back buffers and the
         // picture's size, which the driver takes into what it says it generates.
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::swap_buffers_now();
         options.num_frames_to_generate = wanted.max(2) - 1;
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.color_width = planes.size[0];
@@ -2606,7 +2909,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         options.num_frames_to_generate = generated;
         FG_TIMES.store(if on { generated + 1 } else { 1 }, Relaxed);
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::swap_buffers_now();
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
         options.on_error_callback = Some(present_error);
@@ -2654,7 +2957,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
     drop(calls);
     mark(abi::PRESENT_START);
     spent(T_BEFORE, began);
-    Some(Presenting { token, frame })
+    Some(Presenting { token, frame, snapshot })
 }
 
 // Since the last frame-rate line, microseconds: on the presenting thread
@@ -2749,6 +3052,13 @@ fn framegen_wanted() -> u32 {
 
 /// Whether frame generation can be switched and changed while the title runs: it was planned
 /// at the start, so our swap chain is Streamline's proxy (the F1 menu asks).
+/// Whether frame generation can run and is asked for now (menu, switch or
+/// cycle): the swap chain keeps all its back buffers then
+/// (`crate::host::swap_buffers_now`).
+pub(crate) fn framegen_asked() -> bool {
+    framegen_live() && framegen_wanted() != 0
+}
+
 pub(crate) fn framegen_live() -> bool {
     FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire) || fsr::live_swap_chain()
 }
@@ -2802,7 +3112,8 @@ pub(crate) fn framegen_reading() -> FramegenReading {
 /// After our swap chain's Present: the frame's last marker, the next
 /// frame's first, and what frame generation reports.
 pub(crate) fn present_ends(presenting: Option<Presenting>) {
-    let Some(Presenting { token, frame }) = presenting else { return };
+    let Some(Presenting { token, frame, snapshot }) = presenting else { return };
+    snapshot_presented(snapshot.as_deref());
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return };
     let (Some(marker), Some(get_state)) = (functions.pcl_set_marker, functions.dlssg_get_state) else { return };
     let began = std::time::Instant::now();
@@ -3307,7 +3618,9 @@ fn texture(
     unsafe {
         device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATES(state as i32), None, &mut made)?
     };
-    made.ok_or_else(windows::core::Error::empty)
+    let made = made.ok_or_else(windows::core::Error::empty)?;
+    crate::cardledger::made(device, &made, crate::cardledger::Kind::Streamline);
+    Ok(made)
 }
 
 /// The end of the DLSS line for the upscalings recorded with the card's
@@ -3393,7 +3706,84 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_unreadable_dll_is_not_called_badly_signed() {
+        assert!(signature_trouble(0x8009_2003).starts_with("Windows could not read the file"));
+        assert!(signature_trouble(0x800B_0100).contains("no signature"));
+        assert!(signature_trouble(0x1234).contains("vendor's own copy"));
+    }
+
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn submitted_inputs_keep_their_snapshot_until_released() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G8X24_TYPELESS};
+
+        let mut device = None;
+        // SAFETY: WARP and the out pointer are for this test.
+        unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let adapter: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+        }
+        let device: ID3D12Device = device.unwrap();
+        let depth = texture(&device, [64, 64], DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, SHADER_READ).unwrap();
+        let motion = texture(&device, [64, 64], DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, SHADER_READ).unwrap();
+        let first = fg_snapshot(&device, [&depth, &motion]).unwrap();
+        let submitted = Source::Snapshot(first.clone(), 0);
+        let original_copy = first.textures[0].as_raw();
+        assert_ne!(original_copy, depth.as_raw());
+        drop(first);
+
+        let next = fg_snapshot(&device, [&depth, &motion]).unwrap();
+        assert_ne!(next.textures[0].as_raw(), original_copy);
+        let (submitted_depth, state) = submitted.current();
+        assert_eq!(submitted_depth.as_raw(), original_copy);
+        assert_eq!(state, COPY_DEST);
+        drop(submitted_depth);
+        drop(submitted);
+
+        let reused = fg_snapshot(&device, [&depth, &motion]).unwrap();
+        assert_eq!(reused.textures[0].as_raw(), original_copy);
+
+        // A dropped recording releases its pending snapshot immediately.
+        let id = u64::MAX;
+        pending().push(Noted {
+            id,
+            depth: Source::Snapshot(reused.clone(), 0),
+            motion: Source::Snapshot(reused, 1),
+            camera: plan::Camera {
+                jitter: [0.0; 2],
+                motion_scale: [1.0; 2],
+                render: [64; 2],
+                output: [64; 2],
+                near: 0.15,
+                far: 1000.0,
+                fov_y: 1.0,
+                reset: false,
+                flags: 0,
+            },
+            frame_ms: 16.0,
+            view_space_to_meters: 1.0,
+            pose: None,
+        });
+        let under_recording = fg_snapshot(&device, [&depth, &motion]).unwrap();
+        assert_ne!(under_recording.textures[0].as_raw(), original_copy);
+        discard_pending(id);
+        let reused = fg_snapshot(&device, [&depth, &motion]).unwrap();
+        assert_eq!(reused.textures[0].as_raw(), original_copy);
+
+        // A size change cannot release a texture that an earlier Present can
+        // still read, even after the CPU drops its last reference to that frame.
+        reused.retire_after.store(1, Release);
+        let earlier = Arc::downgrade(&reused);
+        drop(reused);
+        let larger_depth = texture(&device, [128, 64], DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, SHADER_READ).unwrap();
+        let different = fg_snapshot(&device, [&larger_depth, &motion]).unwrap();
+        assert_ne!(different.textures[0].as_raw(), original_copy);
+        assert!(earlier.upgrade().is_some());
+    }
 
     fn reset_gate() {
         MOVIE_PLANE_UNTIL_FRAME.store(0, Relaxed);
@@ -3686,10 +4076,7 @@ mod framegen_tests {
         // Multi-frame generation (up to 6X) presents up to 5 synthesized frames per engine
         // frame. In DXGI flip-discard mode, at least 8 swap chain buffers are required so that
         // the GPU and compositor never run out of back buffers while presenting.
-        assert!(
-            crate::host::BUFFERS >= 8,
-            "swap chain buffer count must be at least 8 to prevent DXGI flip-discard starvation"
-        );
+        const { assert!(crate::host::BUFFERS >= 8, "swap chain buffer count must be at least 8 to prevent DXGI flip-discard starvation") };
     }
 
     #[test]

@@ -53,11 +53,12 @@ impl Placement {
 }
 
 /// Root constants: each plane's source and place (8 each), whether there
-/// is a second plane, then the shadow lift.
-const CONSTANTS: u32 = 18;
+/// is a second plane, the shadow lift, whether the output is HDR10 (PQ),
+/// then the interface's paper white.
+const CONSTANTS: u32 = 20;
 
-const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+pub(crate) const SOURCE: &str = r#"
+#define RS "RootConstants(num32BitConstants=20, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
@@ -65,6 +66,7 @@ cbuffer Planes : register(b0) {
     float4 scene_source; float4 scene_place;
     float4 over_source; float4 over_place;
     uint has_over; float shadow_lift;
+    uint pq; float paper_white;
 };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
@@ -79,10 +81,19 @@ V vs(uint id : SV_VertexID) {
 float4 plane(Texture2D<float4> t, float4 source, float4 place, float2 uv) {
     float2 f = (uv - place.xy) / (place.zw - place.xy);
     if (any(f < 0) || any(f > 1)) return 0;
-    return t.SampleLevel(smooth_, lerp(source.xy, source.zw, f), 0);
+    float2 sample_uv = lerp(source.xy, source.zw, f);
+    if (any(source.xy != 0) || any(source.zw != 1)) {
+        // The sampler clamps at the texture edge. When a crop is enlarged,
+        // clamp at its outer texel centres so the filter stays inside it.
+        uint width, height;
+        t.GetDimensions(width, height);
+        float2 half_texel = 0.5 / float2(width, height);
+        sample_uv = clamp(sample_uv, source.xy + half_texel, source.zw - half_texel);
+    }
+    return t.SampleLevel(smooth_, sample_uv, 0);
 }
 [RootSignature(RS)]
-// Bit-level NaN/Inf-safe saturate (from aki-gta6/aki-runtime 33c21b9 via ProjectLeonida/mandy a8d2f48):
+// Bit-level NaN/Inf-safe saturate (from aki-runtime 33c21b9 via ProjectLeonida/mandy a8d2f48):
 // plain saturate(NaN) evaluates to 0.0 (black specks / black sun).
 float clean1(float x) {
 #if CLEAN
@@ -94,8 +105,36 @@ float clean1(float x) {
 float3 clean(float3 x) {
     return float3(clean1(x.r), clean1(x.g), clean1(x.b));
 }
+// SMPTE ST 2084 (PQ): a signal and linear light as a fraction of 10000 nits.
+static const float PQ_M1 = 0.1593017578125, PQ_M2 = 78.84375;
+static const float PQ_C1 = 0.8359375, PQ_C2 = 18.8515625, PQ_C3 = 18.6875;
+float3 pq_to_linear(float3 n) {
+    float3 p = pow(saturate(n), 1.0 / PQ_M2);
+    return pow(max(p - PQ_C1, 0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1);
+}
+float3 linear_to_pq(float3 l) {
+    float3 p = pow(saturate(l), PQ_M1);
+    return pow((PQ_C1 + PQ_C2 * p) / (1 + PQ_C3 * p), PQ_M2);
+}
+static const float3x3 BT709_TO_BT2020 = {
+    0.6274039, 0.3292830, 0.0433131,
+    0.0690973, 0.9195404, 0.0113623,
+    0.0163914, 0.0880133, 0.8955953,
+};
+// An HDR10 scene with the SDR interface (gamma 2.2, BT.709, premultiplied)
+// over it at paper white, blended in linear light.
+float4 ps_pq(float4 s, float4 o) {
+    float a = clean1(o.a);
+    float3 colour = a > 0 ? saturate(o.rgb / a) : 0;
+    float3 ui = mul(BT709_TO_BT2020, pow(colour, 2.2)) * (paper_white / 10000.0);
+    float3 l = ui * a + pq_to_linear(clean(s.rgb)) * (1 - a);
+    return float4(clean(linear_to_pq(l)), 1);
+}
 float4 ps(V v) : SV_Target {
     float4 s = plane(scene, scene_source, scene_place, v.uv);
+    if (pq != 0) {
+        return ps_pq(s, has_over != 0 ? plane(over, over_source, over_place, v.uv) : 0);
+    }
     // Preserve bright and saturated highlights. The overlay is blended only
     // afterwards, so opaque phone/interface pixels retain their own colour.
     float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
@@ -218,6 +257,7 @@ impl Composer {
     /// Each presenter command-list slot owns its own pair of SRVs. The swap
     /// chain may have several outstanding presents; the slot is selected by
     /// the completion fence, and its descriptors are only overwritten on reuse.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
         host: &Host,
@@ -240,6 +280,8 @@ impl Composer {
         }
         constants[16] = u32::from(overlay.is_some());
         constants[17] = shadow_lift().to_bits();
+        constants[18] = u32::from(self.format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::host::hdr_active());
+        constants[19] = crate::host::paper_white().to_bits();
         while self.views.len() <= slot {
             let heap = unsafe {
                 host.device
@@ -250,6 +292,7 @@ impl Composer {
                         NodeMask: 0,
                     })?
             };
+            crate::cardledger::descriptors(&heap);
             self.views.push(heap);
         }
         let views = &self.views[slot];
@@ -452,7 +495,7 @@ mod tests {
                         },
                     );
                 }
-                crate::barstat::rb(&l, &[
+                crate::barstat::rb(l, &[
                     crate::host::transition(
                         &base,
                         D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -493,7 +536,7 @@ mod tests {
                     bottom: 1,
                 }]);
                 l.DrawInstanced(3, 1, 0, 0);
-                crate::barstat::rb(&l, &[crate::host::transition(
+                crate::barstat::rb(l, &[crate::host::transition(
                     &output,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -650,7 +693,7 @@ mod tests {
                 };
                 cmds.ClearRenderTargetView(overlay_rtv, color, Some(&[rect]));
             }
-            crate::barstat::rb(&cmds, &[
+            crate::barstat::rb(cmds, &[
                 crate::host::transition(&base, target, read),
                 crate::host::transition(&overlay, target, read),
             ]);
@@ -665,7 +708,7 @@ mod tests {
                     (3, 1),
                 )
                 .unwrap();
-            crate::barstat::rb(&cmds, &[crate::host::transition(
+            crate::barstat::rb(cmds, &[crate::host::transition(
                 &output,
                 target,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -758,6 +801,7 @@ mod tests {
                 let start = mapped.cast::<u8>().add(footprint.Offset as usize);
                 let pixels = std::slice::from_raw_parts(start, 8).try_into().unwrap();
                 buffer.Unmap(0, None);
+                eprintln!("crop-readback {pixels:?}");
                 pixels
             }
         };
@@ -770,6 +814,17 @@ mod tests {
         assert_eq!(
             shown(Placement { source: Some([0, 0, 1, 1]), dest: Some([0.5, 0.0, 1.0, 1.0]) }),
             [0, 0, 0, 255, 255, 0, 0, 255]
+        );
+        // Linear filtering inside a three-texel crop still mixes neighbours.
+        assert_eq!(
+            shown(Placement { source: Some([0, 0, 3, 1]), dest: None }),
+            [191, 64, 0, 255, 0, 64, 191, 255]
+        );
+        // Enlarge the green texel to fill the screen. Neither excluded
+        // neighbour (red on its left, blue on its right) belongs in it.
+        assert_eq!(
+            shown(Placement { source: Some([1, 0, 2, 1]), dest: None }),
+            [0, 255, 0, 255, 0, 255, 0, 255]
         );
     }
 }

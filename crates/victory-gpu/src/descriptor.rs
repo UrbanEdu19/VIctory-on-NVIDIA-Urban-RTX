@@ -12,6 +12,8 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 
 #[cfg(windows)]
 pub(crate) mod host;
+#[cfg(windows)]
+pub(crate) mod noneutral;
 #[cfg(any(windows, test))]
 mod slots;
 
@@ -20,6 +22,32 @@ thread_local! {
     /// (`crate::draw::State::heap_textures`): its waits for the locks below
     /// are counted apart from other threads' ([`LOCK_WAITS`]).
     pub(crate) static IN_TEXTURE_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while this thread makes a host descriptor of a slot
+    /// ([`Describing`]): a host copy asked for then is no use of it.
+    static DESCRIBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread asks for host copies to make slots, not to use them:
+/// the texture pass, or the making of a host descriptor. Texture residency
+/// mode 2 (`VICTORY_TEX_RESIDENCY=2`) counts a host copy as asked for by a
+/// list only when it is not ([`crate::resource`]'s `Hosted::asked`).
+pub(crate) fn describing() -> bool {
+    IN_TEXTURE_PASS.get() || DESCRIBING.get()
+}
+
+/// [`describing`] for as long as it lives.
+pub(crate) struct Describing(bool);
+
+impl Describing {
+    pub(crate) fn enter() -> Describing {
+        Describing(DESCRIBING.replace(true))
+    }
+}
+
+impl Drop for Describing {
+    fn drop(&mut self) {
+        DESCRIBING.set(self.0);
+    }
 }
 
 /// Nanoseconds threads waited for a lock another thread held, since the
@@ -778,10 +806,11 @@ pub(crate) fn sync_heaps() {
                             .map_or(0, u32::from_le_bytes)
                     };
                     if !samplers && word(0) == VIEW_TAG {
+                        let record = [VIEW_TAG, word(1), word(2)];
                         // A draw's own table: the draw makes what it
                         // reads of it (`draw.rs` `tables`).
                         if host.copied_tabled(index, frame) {
-                            host.copied_view_address(index, start + u64::from(index) * step);
+                            host.copied_view_address_sync(index, start + u64::from(index) * step, record, in_place);
                             out.tabled += 1;
                             continue;
                         }
@@ -790,7 +819,7 @@ pub(crate) fn sync_heaps() {
                         // or a pass: noted some frames on, unless a
                         // draw's table turns out to hold them.
                         if matches!(word(2) >> KIND_SHIFT, CONSTANT | PLACED) && host.copied_waits() {
-                            host.copied_view_address(index, start + u64::from(index) * step);
+                            host.copied_view_address_sync(index, start + u64::from(index) * step, record, in_place);
                             out.wait.push(index);
                             continue;
                         }
@@ -968,6 +997,7 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::heap_hooks::line(frames);
+    host::viewstart::line(frames);
     let [twins, moved, lost] = [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if twins > 0 {
         tracing::info!(
@@ -1168,6 +1198,60 @@ pub(crate) fn constant_slot(
     }
 }
 
+/// Makes dynamic slot `index` of each host heap behind the title heap at
+/// `heap`, if that heap still exists, the constant buffer view of `size` bytes
+/// of `buffer` at `gpu`, acquiring `SHADER_HEAPS` once and caching the last
+/// resolved `HostHeap`.
+#[cfg(windows)]
+pub(crate) fn constant_slots_batch(
+    buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    buffer_gpu: u64,
+    slots: impl IntoIterator<Item = (usize, u32, u64, u32)>,
+) {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut cached: (usize, Option<&host::HostHeap>) = (0, None);
+    for (heap, index, gpu, size) in slots {
+        let host = if heap == cached.0 && heap != 0 {
+            cached.1
+        } else {
+            let resolved = if heaps.iter().any(|&(_, _, h)| h == heap) {
+                // SAFETY: registered heaps are live while `SHADER_HEAPS` is held.
+                unsafe { &*(heap as *const Heap) }.host.get().and_then(|h| h.as_ref())
+            } else {
+                None
+            };
+            cached = (heap, resolved);
+            resolved
+        };
+        if let Some(host) = host {
+            host.constant_at_with_base(index, buffer, buffer_gpu, gpu, size);
+        }
+    }
+}
+
+/// Hardware ray tracing: points the shader-visible heaps' slots that view the
+/// console structure at `console_va` at the host structure `host_va`, just
+/// built or made again elsewhere ([`host::HostHeap::refresh_tlas`]). (Ported
+/// from Leslie-d-a/VIctory-NVIDIA-HWRT 61e389e0; original by dakisback2 ecc49d5b.)
+#[cfg(windows)]
+pub(crate) fn refresh_tlas_views(
+    console_va: u64,
+    host_va: u64,
+    kept: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+) {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: registered heaps stay alive until `Heap::drop`, which takes
+        // the write lock on `SHADER_HEAPS`.
+        let heap = unsafe { &*(at as *const Heap) };
+        if !heap.samplers()
+            && let Some(Some(host)) = heap.host.get()
+        {
+            host.refresh_tlas(console_va, host_va, kept);
+        }
+    }
+}
+
 #[cfg(windows)]
 impl Drop for Heap {
     fn drop(&mut self) {
@@ -1177,6 +1261,13 @@ impl Drop for Heap {
             heaps.retain(|&(_, _, h)| h != at);
         }
         crate::heap_hooks::let_go(self.start);
+        // The page map: a placed heap's memory is the title's again.
+        if self.memory.is_none()
+            && crate::pagemap::on()
+            && let Some(step) = increment(self.desc.kind)
+        {
+            crate::pagemap::undeclare(self.start, u64::from(step) * u64::from(self.desc.count.max(1)));
+        }
         if let Some(Some(host)) = self.host.get() {
             crate::memory::release_heap(std::ptr::from_ref(host) as usize);
         }
@@ -1595,6 +1686,41 @@ fn placed_words(shape: u32, address: u64) -> [u32; 2] {
     kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address)
 }
 
+#[cfg(windows)]
+pub(super) const SHAPE_ADDR_UNSET: u64 = 0;
+#[cfg(windows)]
+pub(super) const SHAPE_ADDR_NONE: u64 = 1;
+#[cfg(windows)]
+pub(super) const SHAPE_ADDR_FALLBACK: u64 = 2;
+
+#[cfg(windows)]
+const SHAPE_ADDR_CHUNK: usize = 1024;
+#[cfg(windows)]
+const SHAPE_ADDR_CHUNKS: usize = SHAPES / SHAPE_ADDR_CHUNK;
+
+// Append-only lock-free side table mapping placed shape index to its address rule.
+#[cfg(windows)]
+static SHAPE_ADDR_CACHE: [std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64; SHAPE_ADDR_CHUNK]>>; SHAPE_ADDR_CHUNKS] =
+    [const { std::sync::OnceLock::new() }; SHAPE_ADDR_CHUNKS];
+
+#[cfg(windows)]
+fn cache_shape_address(at: u32, shape: &Shape) {
+    let idx = at as usize;
+    let Some(slot) = SHAPE_ADDR_CACHE.get(idx / SHAPE_ADDR_CHUNK) else {
+        return;
+    };
+    let chunk = slot.get_or_init(|| Box::new([const { std::sync::atomic::AtomicU64::new(SHAPE_ADDR_UNSET) }; SHAPE_ADDR_CHUNK]));
+    let code = host::placed_shape_address_code(shape.0, &shape.1, &shape.2);
+    chunk[idx % SHAPE_ADDR_CHUNK].store(code, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(windows)]
+fn shape_address_code(shape: usize) -> Option<u64> {
+    let chunk = SHAPE_ADDR_CACHE.get(shape / SHAPE_ADDR_CHUNK)?.get()?;
+    let code = chunk[shape % SHAPE_ADDR_CHUNK].load(std::sync::atomic::Ordering::Acquire);
+    (code != SHAPE_ADDR_UNSET).then_some(code)
+}
+
 impl ViewShapes {
     /// The number of `shape`, a new one if it is not there yet; `None` when
     /// the shapes are full (the view is then a table entry).
@@ -1608,6 +1734,8 @@ impl ViewShapes {
         #[cfg(all(windows, feature = "diagnostics"))]
         shape_census(&shape, self.shapes.len());
         let at = self.shapes.len() as u32;
+        #[cfg(windows)]
+        cache_shape_address(at, &shape);
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
         Some(at)
@@ -1616,13 +1744,8 @@ impl ViewShapes {
     /// The view of placed memory [`placed_words`] named.
     fn placed_of(&self, i: u32, generation: u32) -> Option<View> {
         let payload = payload(i, generation);
-        let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
-        let &(unordered, resource, rest) = self.shapes.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
-        let mut desc = [0u32; 16];
-        desc[..10].copy_from_slice(&rest[..10]);
-        (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
-        desc[12..].copy_from_slice(&rest[10..]);
-        Some(View::Placed(unordered, resource, desc))
+        let shape = self.shapes.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
+        Some(placed_from(shape, payload))
     }
 }
 
@@ -1711,7 +1834,11 @@ fn words_for(view: View) -> [u32; 2] {
                 let (shape, address) = shape_of(*unordered, resource, desc);
                 if address >> PLACED_ADDRESS_BITS == 0 {
                     // Nearly every placed view has a shape seen before.
-                    let known = shapes_read().shape_index.get(&shape).copied();
+                    let known = if shape_cache() {
+                        cached_shape_id(&shape)
+                    } else {
+                        shapes_read().shape_index.get(&shape).copied()
+                    };
                     let shape = known.or_else(|| shapes_write().shape(shape));
                     if let Some(shape) = shape {
                         NAMED_WHOLE[1].fetch_add(1, Relaxed);
@@ -1755,6 +1882,85 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
             views
         }
     }
+}
+
+/// Shapes each thread keeps of [`ViewShapes`], by number and by shape: a
+/// slot each, taken over by whichever comes to it next.
+const CACHED: usize = 1024;
+
+thread_local! {
+    /// Shape number and shape, in the slot of the number.
+    static SHAPES_BY_NUMBER: std::cell::RefCell<Vec<Option<(u32, Shape)>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Shape and its number, in the slot of the shape's hash.
+    static NUMBERS_BY_SHAPE: std::cell::RefCell<Vec<Option<(Shape, u32)>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `VICTORY_SHAPE_CACHE=1`: the shapes of placed views are looked up in the
+/// thread's own copies first ([`cached_shape_id`], [`cached_shape`]), the
+/// shared table and its lock only when a copy does not have them.
+///
+/// Why: the table only ever grows, and each shape keeps its number, so a copy
+/// is never stale; read under one lock by the eight list translators at once,
+/// taking that lock was 8-11 % of their time (`shapes_read`, a sampled kernel
+/// trace with the executable's symbols, Core Ultra 7 265KF, 2026-11-29). Two
+/// in-run A/B runs of 5 minutes (`VICTORY_AB=10,` this switch, the opening's
+/// house): frame time -9.1 % in the median of 21 phases against the two
+/// around each, but only 13 of the 21 faster; the process's processor time
+/// the same. Off by default until more runs say more.
+fn shape_cache() -> bool {
+    crate::asked_for!("VICTORY_SHAPE_CACHE")
+}
+
+/// The number of `shape` in [`ViewShapes`], if it is there: the thread's copy
+/// first, else the table (and the copy keeps it).
+fn cached_shape_id(shape: &Shape) -> Option<u32> {
+    use std::hash::BuildHasher;
+    let slot = std::hash::BuildHasherDefault::<FxHasher>::default().hash_one(shape) as usize % CACHED;
+    NUMBERS_BY_SHAPE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.is_empty() {
+            cache.resize(CACHED, None);
+        }
+        if let Some((kept, number)) = &cache[slot]
+            && kept == shape
+        {
+            return Some(*number);
+        }
+        let number = shapes_read().shape_index.get(shape).copied()?;
+        cache[slot] = Some((*shape, number));
+        Some(number)
+    })
+}
+
+/// Shape number `number` of [`ViewShapes`], if there is one: the thread's
+/// copy first, else the table (and the copy keeps it).
+fn cached_shape(number: u32) -> Option<Shape> {
+    let slot = number as usize % CACHED;
+    SHAPES_BY_NUMBER.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.is_empty() {
+            cache.resize(CACHED, None);
+        }
+        if let Some((kept, shape)) = &cache[slot]
+            && *kept == number
+        {
+            return Some(*shape);
+        }
+        let shape = *shapes_read().shapes.get(number as usize)?;
+        cache[slot] = Some((number, shape));
+        Some(shape)
+    })
+}
+
+/// The view of placed memory the record payload names, from its shape.
+fn placed_from(shape: &Shape, payload: u64) -> View {
+    let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
+    let &(unordered, resource, rest) = shape;
+    let mut desc = [0u32; 16];
+    desc[..10].copy_from_slice(&rest[..10]);
+    (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+    desc[12..].copy_from_slice(&rest[10..]);
+    View::Placed(unordered, resource, desc)
 }
 
 fn shapes_read() -> std::sync::RwLockReadGuard<'static, ViewShapes> {
@@ -1909,6 +2115,7 @@ fn wait_for(resource: usize, handle: u64) {
     }
     if many || now {
         // Makes it, and notes it made.
+        let _describing = Describing::enter();
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {
         // Made by another thread since the slot was looked at: that making
@@ -1965,10 +2172,20 @@ pub(crate) fn make_waiting() {
 // Slot eviction (`VICTORY_SLOT_EVICT=1`, `crate::resource::slot_evict`): memory stack by
 // skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0), patch 06 and its base.
 
+/// A host descriptor observed by the eviction scan.
+#[cfg(windows)]
+pub(crate) struct EvictionSlot {
+    pub(crate) heap: usize,
+    pub(crate) heap_id: u64,
+    pub(crate) index: u32,
+    pub(crate) indexed: bool,
+    pub(crate) key: u64,
+}
+
 /// For `crate::resource::slot_evict`: of the host textures `raws` (raw
 /// pointer to title texture), those shown only by title slots a draw makes
-/// again by itself (`HostHeap::slots_showing`), with those slots as (heap,
-/// index). A texture any other slot shows is left out (the third result
+/// again by itself (`HostHeap::slots_showing`), with their descriptor identities.
+/// A texture any other slot shows is left out (the third result
 /// counts them). So is one any of whose slots a draw's table showed after
 /// frame `cutoff` (the second result counts them): a texture drawn through
 /// a table every frame never asks for its host copy again, so its last use
@@ -1978,7 +2195,7 @@ pub(crate) fn make_waiting() {
 /// table showed (`crate::sampled`): those eviction could take if it trusted
 /// the marks. With `VICTORY_SAMPLED_EVICT=1` it does, for those whose
 /// other slots are all a draw's to make again: their slots picked by index
-/// come with the others, flagged (the third field), and are queued again
+/// come with the others, flagged as indexed, and are queued again
 /// once a shader reads them (`crate::sampled::evicted`).
 #[cfg(windows)]
 #[allow(clippy::type_complexity)]
@@ -1986,9 +2203,9 @@ pub(crate) fn evictable_slots(
     raws: &std::collections::HashMap<usize, usize>,
     frame: u64,
     cutoff: u64,
-) -> (std::collections::HashMap<usize, Vec<(usize, u32, bool)>>, u64, u64, Vec<usize>) {
+) -> (std::collections::HashMap<usize, Vec<EvictionSlot>>, u64, u64, Vec<usize>) {
     let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
-    let mut by_texture: std::collections::HashMap<usize, Vec<(usize, u32, bool)>> = std::collections::HashMap::new();
+    let mut by_texture: std::collections::HashMap<usize, Vec<EvictionSlot>> = std::collections::HashMap::new();
     let mut blocked = std::collections::HashSet::new();
     // Blocked for another reason than being picked by index.
     let mut other = std::collections::HashSet::new();
@@ -2002,7 +2219,7 @@ pub(crate) fn evictable_slots(
             let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
                 continue;
             };
-            for (index, raw, ok, lately, indexed) in host.slots_showing(&set, frame, cutoff) {
+            for (index, raw, key, ok, lately, indexed) in host.slots_showing(&set, frame, cutoff) {
                 if lately {
                     seen.insert(raw);
                 }
@@ -2010,7 +2227,7 @@ pub(crate) fn evictable_slots(
                     sampled.insert(raw);
                 }
                 if ok || indexed {
-                    by_texture.entry(raw).or_default().push((at, index, indexed));
+                    by_texture.entry(raw).or_default().push(EvictionSlot { heap: at, heap_id: host.id(), index, indexed, key });
                 }
                 if !ok {
                     blocked.insert(raw);
@@ -2039,16 +2256,354 @@ pub(crate) fn evictable_slots(
     )
 }
 
+/// How the slots of one host texture were used, for demotion
+/// (`crate::resource`'s `demote`, `VICTORY_DEMOTE=1`).
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct SlotUse {
+    /// Slots that show it.
+    pub(crate) slots: u32,
+    /// A draw's table showed one of them after the cutoff, or a shader
+    /// marked one picked by index (`crate::sampled`).
+    pub(crate) used: bool,
+    /// One of them is picked by index and no marks say whether a shader
+    /// read it, or is no title slot (a dynamic one, a sampler heap's):
+    /// whether it was used is not known.
+    pub(crate) unknown: bool,
+}
+
+#[cfg(windows)]
+impl SlotUse {
+    /// What one slot's look adds: whether a table showed it after the
+    /// cutoff (`lately`), whether it is a title slot a draw's table shows
+    /// (`tabled`) or one shaders pick by index (`indexed`), and for such
+    /// one what the marks say (`sampled`: `None` without them).
+    pub(crate) fn add(&mut self, lately: bool, tabled: bool, indexed: bool, sampled: Option<bool>) {
+        self.slots += 1;
+        self.used |= lately;
+        if tabled {
+            return;
+        }
+        match (indexed, sampled) {
+            (true, Some(true)) => self.used = true,
+            (true, Some(false)) => {}
+            _ => self.unknown = true,
+        }
+    }
+
+    /// Shown by slots, none of them used since the cutoff, as far as is known.
+    pub(crate) fn idle(&self) -> bool {
+        self.slots > 0 && !self.used && !self.unknown
+    }
+}
+
+/// For demotion (`crate::resource`, `VICTORY_DEMOTE=1`): how the slots that
+/// show the host textures `raws` (raw pointers) were used after frame
+/// `cutoff`, by raw pointer. A texture no slot shows is not in it. Only
+/// looks: nothing is changed, and the slots keep what they show.
+#[cfg(windows)]
+pub(crate) fn slot_use(
+    raws: &std::collections::HashSet<usize>,
+    frame: u64,
+    cutoff: u64,
+) -> std::collections::HashMap<usize, SlotUse> {
+    let mut out: std::collections::HashMap<usize, SlotUse> = std::collections::HashMap::new();
+    if raws.is_empty() {
+        return out;
+    }
+    // (The heaps stay while the lock is held: `mirror`.)
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
+            continue;
+        };
+        for (index, raw, _, ok, lately, indexed) in host.slots_showing(raws, frame, cutoff) {
+            let sampled = if indexed { crate::sampled::sampled_since(index, cutoff) } else { None };
+            out.entry(raw).or_default().add(lately, ok, indexed, sampled);
+        }
+    }
+    out
+}
+
+/// A slot that shows a host texture, as texture residency remembers it
+/// (`crate::resource`'s `texres`, `VICTORY_TEX_RESIDENCY=1`).
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WatchSlot {
+    pub(crate) heap: usize,
+    pub(crate) heap_id: u64,
+    pub(crate) index: u32,
+}
+
+/// When the slots that show one host texture were last used, for texture
+/// residency. A slot counts as used in a frame only when a draw's table
+/// showed it then (the table binds it directly) or a shader marked it then
+/// (`crate::sampled`: it sampled the texture through it); a slot that only
+/// points at the texture does not.
+#[cfg(windows)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LastUse {
+    /// Slots that show it.
+    pub(crate) slots: u32,
+    /// One of them is no title slot of a view heap (a list's dynamic slot,
+    /// a sampler heap's), or the marks cannot say for it: its use is not
+    /// known, and the texture is never evicted.
+    pub(crate) unknown: bool,
+    /// The last frame in which one of them was used (0: none known), as
+    /// mode 1 counts use: marked, or shown by a table read or not.
+    pub(crate) last: u64,
+    /// The title slots, to look at again cheaply while it is evicted.
+    pub(crate) watch: Vec<WatchSlot>,
+    /// Apart, for mode 2 (`VICTORY_TEX_RESIDENCY=2`) and the report: the
+    /// last frame a shader marked one of them, a draw read one through its
+    /// table (the shader names the entry), and a table merely spanned one
+    /// (0: never).
+    pub(crate) marked: u64,
+    pub(crate) table_read: u64,
+    pub(crate) table_spanned: u64,
+}
+
+#[cfg(windows)]
+impl LastUse {
+    /// What one slot adds: whether it is a title slot of a view heap, the
+    /// frame a draw's table last showed it (`None`: never), and what the
+    /// marks say (`None`: they cannot say; `Some(None)`: never marked).
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, title: bool, tabled: Option<u64>, marked: Option<Option<u64>>) {
+        self.add_read(title, tabled, None, marked);
+    }
+
+    /// [`LastUse::add`], with the frame a draw last read the slot through
+    /// its table (`table_read`, `None`: never or not kept) apart from the
+    /// frame a table last showed it at all (`tabled`).
+    pub(crate) fn add_read(&mut self, title: bool, tabled: Option<u64>, table_read: Option<u64>, marked: Option<Option<u64>>) {
+        self.slots += 1;
+        if !title {
+            self.unknown = true;
+            return;
+        }
+        if let Some(frame) = tabled {
+            self.last = self.last.max(frame);
+            self.table_spanned = self.table_spanned.max(frame);
+        }
+        if let Some(frame) = table_read {
+            self.table_read = self.table_read.max(frame);
+        }
+        match marked {
+            None => self.unknown = true,
+            Some(Some(frame)) => {
+                self.last = self.last.max(frame);
+                self.marked = self.marked.max(frame);
+            }
+            Some(None) => {}
+        }
+    }
+
+    /// The last use as mode 2 counts it: a shader marked a slot, or a draw
+    /// read one through its table; a table that only spans it is no use.
+    pub(crate) fn sampled(&self) -> u64 {
+        self.marked.max(self.table_read)
+    }
+}
+
+/// The frame a table stamp ([`host::HostHeap::slots_stamped`]: the frame
+/// plus one in 31 bits; 0 never) is of, seen from frame `frame`.
+#[cfg(windows)]
+pub(crate) fn tabled_frame(stamp: u32, frame: u64) -> Option<u64> {
+    const MASK: u32 = 0x7fff_ffff;
+    let stamp = stamp & MASK;
+    if stamp == 0 {
+        return None;
+    }
+    let now = (frame as u32).wrapping_add(1) & MASK;
+    let age = now.wrapping_sub(stamp) & MASK;
+    Some(frame.saturating_sub(u64::from(age)))
+}
+
+/// For texture residency: when the slots that show the host textures `raws`
+/// were last used ([`LastUse`]), by raw pointer, seen from frame `frame`.
+/// The marks speak for a slot only once a readback of them completed in
+/// frame `marks_from` or later. A texture no slot shows is not in it. Only
+/// looks.
+#[cfg(windows)]
+pub(crate) fn last_use(
+    raws: &std::collections::HashSet<usize>,
+    frame: u64,
+    marks_from: u64,
+) -> std::collections::HashMap<usize, LastUse> {
+    let mut out: std::collections::HashMap<usize, LastUse> = std::collections::HashMap::new();
+    if raws.is_empty() {
+        return out;
+    }
+    // (The heaps stay while the lock is held: `mirror`.)
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
+            continue;
+        };
+        let heap_id = host.id();
+        for (index, raw, title, stamp, read) in host.slots_stamped(raws) {
+            let marked = crate::sampled::last_marked(index, marks_from);
+            let entry = out.entry(raw).or_default();
+            entry.add_read(title, tabled_frame(stamp, frame), tabled_frame(read, frame), marked);
+            if title {
+                entry.watch.push(WatchSlot { heap: at, heap_id, index });
+            }
+        }
+    }
+    out
+}
+
+/// For texture residency: of the slots `watch`, those that still show one
+/// of the host textures `raws`: the latest frame after `since` in which
+/// one of them was used (as [`LastUse`] counts use), with the raw pointer
+/// that slot showed then; `None`: none used since.
+#[cfg(windows)]
+pub(crate) fn watched_use(watch: &[WatchSlot], raws: &[usize], since: u64, frame: u64) -> Option<(u64, usize)> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut best: Option<(u64, usize)> = None;
+    for slot in watch {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            continue;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(slot.heap as *const Heap) }.host.get() else {
+            continue;
+        };
+        if host.id() != slot.heap_id {
+            continue;
+        }
+        let (Some(raw), stamp, read) = host.slot_stamped(slot.index) else {
+            continue;
+        };
+        if !raws.contains(&raw) {
+            continue;
+        }
+        // (Mode 2: a table that only spans the slot is no use of it.)
+        let stamp = if crate::resource::tex_residency_two() { read } else { stamp };
+        let tabled = tabled_frame(stamp, frame).unwrap_or(0);
+        let marked = crate::sampled::last_marked(slot.index, 0).flatten().unwrap_or(0);
+        let used = tabled.max(marked);
+        if used > since && best.is_none_or(|(f, _)| used > f) {
+            best = Some((used, raw));
+        }
+    }
+    best
+}
+
+/// For texture residency mode 3: whether one of the slots `watch` shows the
+/// host texture `raw` now (a texture back from its tiny copy is whole on
+/// screen once a slot of it shows its whole copy). Only looks.
+#[cfg(windows)]
+pub(crate) fn watched_shows(watch: &[WatchSlot], raw: usize) -> bool {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    watch.iter().any(|slot| {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            return false;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = (unsafe { &*(slot.heap as *const Heap) }).host.get() else {
+            return false;
+        };
+        host.id() == slot.heap_id && host.slot_stamped(slot.index).0 == Some(raw)
+    })
+}
+
+/// For texture residency mode 2: whether a slot within `radius` of one of
+/// `watch` (in the same heap, not one of them) was used after frame `since`:
+/// marked by a shader, or read by a draw through its table. The title lays
+/// a material's textures, and a table's, side by side in its heap: one of
+/// them sampled says the others are about to be. Only looks.
+#[cfg(windows)]
+pub(crate) fn neighbours_used(watch: &[WatchSlot], radius: u32, since: u64, frame: u64) -> bool {
+    if watch.is_empty() || radius == 0 {
+        return false;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for slot in watch {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            continue;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(slot.heap as *const Heap) }.host.get() else {
+            continue;
+        };
+        if host.id() != slot.heap_id {
+            continue;
+        }
+        let from = slot.index.saturating_sub(radius);
+        let to = slot.index.saturating_add(radius).min(host.count().saturating_sub(1));
+        for index in from..=to {
+            if index == slot.index || watch.iter().any(|w| w.heap == slot.heap && w.index == index) {
+                continue;
+            }
+            let marked = crate::sampled::last_marked(index, 0).flatten().unwrap_or(0);
+            let read = tabled_frame(host.table_read_stamp(index), frame).unwrap_or(0);
+            if marked.max(read) > since {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// For texture residency: every view heap runs a texture pass before the
+/// next draw that picks from it ([`host::HostHeap::hurry_residency`]).
+#[cfg(windows)]
+pub(crate) fn hurry_residency() {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        if let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() {
+            host.hurry_residency();
+        }
+    }
+}
+
+/// For slot eviction aside (`crate::resource`, `VICTORY_SLOT_EVICT_ASIDE`):
+/// whether every one of `slots`, found by
+/// [`evictable_slots`] a while ago to show host texture `raw`, still does
+/// and may still be put back to waiting
+/// ([`host::HostHeap::slot_still_evictable`]); with a slot picked by index
+/// among them, also that no shader marked any of them since `cutoff`
+/// (`crate::sampled`), as [`evictable_slots`] asked. A heap gone since: no.
+#[cfg(windows)]
+pub(crate) fn slots_still_evictable(raw: usize, slots: &[EvictionSlot], frame: u64, cutoff: u64) -> bool {
+    let indexed = slots.iter().any(|slot| slot.indexed);
+    if indexed && !crate::sampled::evict_on() {
+        return false;
+    }
+    // (The heaps stay while the lock is held: `mirror`.)
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    slots.iter().all(|slot| {
+        let at = slot.heap;
+        if !heaps.iter().any(|&(_, _, h)| h == at) {
+            return false;
+        }
+        if indexed && crate::sampled::sampled_since(slot.index, cutoff).unwrap_or(true) {
+            return false;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let heap = unsafe { &*(at as *const Heap) };
+        heap.host
+            .get()
+            .and_then(|h| h.as_ref())
+            .is_some_and(|host| host.slot_still_evictable(slot, raw, frame, cutoff))
+    })
+}
+
 /// Puts the slots of title texture `resource` back to waiting for its host
 /// copy ([`evictable_slots`]): null now, made again when the texture is
 /// ([`make_waiting`]) or after the draw that reads them through a table.
-/// Returns how many were made, and whether a slot was being made by another
-/// thread meanwhile ([`HostHeap::texture_slot_evicted`]): then the texture is
-/// in use and its host copy must stay. Called before the host copy is let go.
+/// Returns how many slots were reset and whether a slot was busy or had
+/// changed ([`HostHeap::texture_slot_evicted`]). In that case the copy stays.
 #[cfg(windows)]
-pub(crate) fn evict_slots(resource: usize, slots: &[(usize, u32, bool)]) -> (u64, bool) {
-    let (mut n, mut busy) = (0, false);
-    for &(at, index, indexed) in slots {
+pub(crate) fn evict_slots(resource: usize, raw: usize, slots: &[EvictionSlot]) -> (u64, bool) {
+    let (mut n, mut changed) = (0, false);
+    for slot in slots {
+        let EvictionSlot { heap: at, index, indexed, .. } = *slot;
         // (The heap stays while the lock is held: `mirror`.)
         let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
         if !heaps.iter().any(|&(_, _, h)| h == at) {
@@ -2059,8 +2614,8 @@ pub(crate) fn evict_slots(resource: usize, slots: &[(usize, u32, bool)]) -> (u64
         let (Some(handle), Some(Some(host))) = (heap.handle(index), heap.host.get()) else {
             continue;
         };
-        let Some(evicted) = host.texture_slot_evicted(index) else {
-            busy = true;
+        let Some(evicted) = host.texture_slot_evicted(slot, raw) else {
+            changed = true;
             continue;
         };
         if evicted {
@@ -2068,6 +2623,108 @@ pub(crate) fn evict_slots(resource: usize, slots: &[(usize, u32, bool)]) -> (u64
             if indexed {
                 crate::sampled::evicted(at, index);
             }
+            let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            let handles = waiting.entry(resource).or_default();
+            if !handles.contains(&handle) {
+                handles.push(handle);
+            }
+            n += 1;
+        }
+    }
+    (n, changed)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn with_texture_eviction_heap<T>(test: impl FnOnce(usize, &host::HostHeap) -> T) -> T {
+    #[repr(C)]
+    struct HeapWithPlacement {
+        desc: HeapDesc,
+        placement: Placement,
+    }
+    let spec = HeapWithPlacement {
+        desc: HeapDesc { kind: VIEWS_KIND, count: 1, flags: SHADER_VISIBLE, nodes: 0 },
+        placement: Placement { address: 0, size: 0 },
+    };
+    let mut at = std::ptr::null();
+    assert_eq!(create_heap(std::ptr::null(), &spec.desc, &HEAP_IIDS[0], &mut at), crate::object::S_OK);
+    let result = {
+        let host = heap(at).host().expect("test descriptor heap");
+        test(at as usize, host)
+    };
+    assert_eq!(release(at), 0);
+    result
+}
+
+/// For `crate::resource::reclaim_dead_render_targets`: of the idle dead
+/// (superseded or unmapped) render-target copies in `raws` (raw `ID3D12Resource`
+/// pointer -> title `Resource` address), returns those shown solely by title
+/// non-sampler slots that no draw table showed and (when sampled marks are
+/// active) no shader sampled since `cutoff`.
+#[cfg(windows)]
+pub(crate) fn evictable_dead_rt_slots(
+    raws: &std::collections::HashMap<usize, usize>,
+    frame: u64,
+    cutoff: u64,
+) -> std::collections::HashMap<usize, Vec<(usize, u32)>> {
+    let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
+    let mut by_texture: std::collections::HashMap<usize, Vec<(usize, u32)>> = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut other = std::collections::HashSet::new();
+    {
+        // (The heaps stay while the lock is held: `mirror`.)
+        let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+        for &(_, _, at) in heaps.iter() {
+            // SAFETY: a registered heap, live while the lock is held.
+            let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
+                continue;
+            };
+            for (index, raw, _key, ok, lately, indexed) in host.slots_showing(&set, frame, cutoff) {
+                if lately || crate::sampled::sampled_since(index, cutoff) == Some(true) {
+                    seen.insert(raw);
+                }
+                if ok || indexed {
+                    by_texture.entry(raw).or_default().push((at, index));
+                } else {
+                    other.insert(raw);
+                }
+            }
+        }
+    }
+    by_texture.retain(|raw, _| !seen.contains(raw) && !other.contains(raw));
+    by_texture
+        .into_iter()
+        .filter_map(|(raw, slots)| Some((*raws.get(&raw)?, slots)))
+        .collect()
+}
+
+/// Resets title descriptor slots still pinning a dead render-target host copy
+/// (`expected_raw`) back to null and records them in `WAITING` (so a rare reuse
+/// remakes them via [`texture_made`]), without re-queuing them into the sampled
+/// texture pass. Returns `(reset_count, busy)`.
+#[cfg(windows)]
+pub(crate) fn evict_dead_rt_slots(
+    resource: usize,
+    expected_raw: usize,
+    slots: &[(usize, u32)],
+) -> (u64, bool) {
+    let (mut n, mut busy) = (0, false);
+    for &(at, index) in slots {
+        // (The heap stays while the lock is held: `mirror`.)
+        let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+        if !heaps.iter().any(|&(_, _, h)| h == at) {
+            continue;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let heap = unsafe { &*(at as *const Heap) };
+        let (Some(handle), Some(Some(host))) = (heap.handle(index), heap.host.get()) else {
+            continue;
+        };
+        let Some(evicted) = host.texture_slot_evicted_raw(index, Some(expected_raw)) else {
+            busy = true;
+            continue;
+        };
+        if evicted {
+            drop(heaps);
             let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
             let handles = waiting.entry(resource).or_default();
             if !handles.contains(&handle) {
@@ -2157,6 +2814,25 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
     with_view_at(i, generation, View::clone)
 }
 
+#[cfg(windows)]
+pub(super) fn view_address_at(i: u32, generation: u32) -> u64 {
+    match generation >> KIND_SHIFT {
+        CONSTANT => payload(i, generation) & ((1 << CONSTANT_ADDRESS_BITS) - 1),
+        PLACED => {
+            let p = payload(i, generation);
+            let shape = (p >> PLACED_ADDRESS_BITS) as usize;
+            let base = p & ((1 << PLACED_ADDRESS_BITS) - 1);
+            match shape_address_code(shape) {
+                Some(SHAPE_ADDR_NONE) => 0,
+                Some(code) if code & 3 == 3 => base.checked_add(code >> 2).unwrap_or(0),
+                _ => with_view_at(i, generation, host::view_address).flatten().unwrap_or(0),
+            }
+        }
+        0 => with_view_at(i, generation, host::view_address).flatten().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// For object-backed views, keep the record live while reading the resource's
 /// guest address. Resource destruction invalidates its generation under the write lock.
 fn with_view_at<R>(i: u32, generation: u32, read: impl FnOnce(&View) -> R) -> Option<R> {
@@ -2167,6 +2843,11 @@ fn with_view_at<R>(i: u32, generation: u32, read: impl FnOnce(&View) -> R) -> Op
             (*current == generation).then(|| read(view))
         }
         CONSTANT => Some(read(&constant_of(i, generation))),
+        PLACED if shape_cache() => {
+            let payload = payload(i, generation);
+            let shape = cached_shape((payload >> PLACED_ADDRESS_BITS) as u32)?;
+            Some(read(&placed_from(&shape, payload)))
+        }
         PLACED => shapes_read().placed_of(i, generation).as_ref().map(read),
         _ => None,
     }
@@ -2222,7 +2903,106 @@ pub(crate) extern "system" fn create_srv(
     desc: *const [u32; 10],
     handle: u64,
 ) {
+    #[cfg(feature = "diagnostics")]
+    if let Some(d) = words(desc) {
+        off16::object(false, resource, &d);
+    }
     record(handle, View::Shader(resource as usize, words(desc)));
+}
+
+/// Diagnostics (#3706, misaligned addresses on NVIDIA with the hardware
+/// ray-tracing path): buffer views whose first byte is not a multiple of 16,
+/// counted by first byte % 16, apart for views into the buffer the tester's
+/// device loss named (0x28960000, 182,452,224 bytes) and elsewhere. One line
+/// per distinct (kind, residue, element size, inside) and a line with the
+/// counts each time a count reaches a power of two; the same lines with
+/// both builders let a run with the title's builder be compared with one
+/// with the hardware path.
+#[cfg(feature = "diagnostics")]
+mod off16 {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const HEAP: (u64, u64) = (0x2896_0000, 182_452_224);
+    /// [inside the heap][unordered][first byte % 16].
+    static COUNTS: [[[AtomicU64; 16]; 2]; 2] = [const { [const { [const { AtomicU64::new(0) }; 16] }; 2] }; 2];
+    static SEEN: Mutex<Vec<(bool, bool, u64, u64, bool)>> = Mutex::new(Vec::new());
+
+    /// A view of a resource object: `desc` is the title's view description
+    /// (ten words; the union starts at word 4 for a shader resource view and
+    /// at word 2 for an unordered access view).
+    pub(super) fn object(unordered: bool, resource: super::This, desc: &[u32; 10]) {
+        if desc[1] != 1 {
+            return;
+        }
+        let Some((base, _)) = crate::resource::buffer_bytes(resource) else {
+            return;
+        };
+        note(unordered, base as u64, desc, if unordered { 2 } else { 4 });
+    }
+
+    /// A view of placed memory: its address in words 10 and 11.
+    pub(super) fn placed(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) {
+        if resource[0] != 1 || desc[1] != 1 {
+            return;
+        }
+        let base = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+        let mut d = [0u32; 10];
+        d.copy_from_slice(&desc[..10]);
+        note(unordered, base, &d, if unordered { 2 } else { 4 });
+    }
+
+    fn note(unordered: bool, base: u64, desc: &[u32; 10], start: usize) {
+        let first = u64::from(desc[start]) | u64::from(desc[start + 1]) << 32;
+        let (stride, flags) = if unordered { (desc[5], desc[8]) } else { (desc[7], desc[8]) };
+        let raw = stride == 0 && flags & 1 != 0;
+        let element = if stride > 0 {
+            u64::from(stride)
+        } else if raw {
+            4
+        } else {
+            crate::resource::element(desc[0]).map_or(0, |(bytes, _)| bytes)
+        };
+        let at = base.wrapping_add(first.wrapping_mul(element));
+        let residue = at % 16;
+        if residue == 0 {
+            return;
+        }
+        let inside = (HEAP.0..HEAP.0 + HEAP.1).contains(&at);
+        let n = COUNTS[usize::from(inside)][usize::from(unordered)][residue as usize].fetch_add(1, Ordering::Relaxed) + 1;
+        let new = {
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (inside, unordered, residue, element, raw);
+            let new = seen.len() < 4096 && !seen.contains(&key);
+            if new {
+                seen.push(key);
+            }
+            new
+        };
+        if new {
+            tracing::info!(
+                kind = if unordered { "unordered" } else { "shader resource" },
+                address = format_args!("{at:#x}"),
+                base = format_args!("{base:#x}"),
+                first,
+                element,
+                raw,
+                residue,
+                inside_0x28960000 = inside,
+                "a buffer view off 16 bytes"
+            );
+        }
+        if n.is_power_of_two() {
+            let row = |i: usize, u: usize| -> Vec<u64> { COUNTS[i][u].iter().map(|c| c.load(Ordering::Relaxed)).collect() };
+            tracing::info!(
+                inside_srv = ?row(1, 0),
+                inside_uav = ?row(1, 1),
+                elsewhere_srv = ?row(0, 0),
+                elsewhere_uav = ?row(0, 1),
+                "buffer views off 16 bytes, by first byte % 16"
+            );
+        }
+    }
 }
 
 /// Device method.
@@ -2233,6 +3013,10 @@ pub(crate) extern "system" fn create_uav(
     desc: *const [u32; 10],
     handle: u64,
 ) {
+    #[cfg(feature = "diagnostics")]
+    if let Some(d) = words(desc) {
+        off16::object(true, resource, &d);
+    }
     let view = View::Unordered(resource as usize, counter as usize, words(desc));
     record(handle, view);
 }
@@ -2247,6 +3031,8 @@ pub(crate) extern "system" fn create_placed_srv(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        #[cfg(feature = "diagnostics")]
+        off16::placed(false, &resource, &desc);
         let (resource, desc) = normal_placed(false, resource, desc);
         record(handle, View::Placed(false, resource, desc));
     }
@@ -2259,6 +3045,8 @@ pub(crate) extern "system" fn create_placed_uav(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        #[cfg(feature = "diagnostics")]
+        off16::placed(true, &resource, &desc);
         let (resource, desc) = normal_placed(true, resource, desc);
         record(handle, View::Placed(true, resource, desc));
     }
@@ -2581,7 +3369,15 @@ pub(crate) extern "system" fn create_heap(
         pending: Default::default(),
         #[cfg(windows)]
         written: (placed && visible)
-            .then(|| crate::watch::track(start as usize, size as usize, true))
+            .then(|| {
+                // Its part in the graphics heap's twin (`crate::heap_twin`),
+                // the pool rewritten every frame, is brought up to date by
+                // the twin: the heap's records are of the part before it
+                // (all of it without the twin).
+                let end = start + size;
+                let lo = crate::heap_twin::start_of(end - 1).map_or(end, |twin| twin.max(start));
+                crate::watch::track(start as usize, (lo - start) as usize, true)
+            })
             .flatten(),
     });
     // Descriptor heap hooks: the title's hooked writers tell this heap's slots.
@@ -2597,6 +3393,10 @@ pub(crate) extern "system" fn create_heap(
     }
     #[cfg(not(windows))]
     let _ = visible;
+    // The page map: the title's own memory the heap's descriptors are in.
+    if placed && crate::pagemap::on() {
+        crate::pagemap::declare(placement.address, size, crate::pagemap::HEAP);
+    }
     object::hand_out(DESCRIPTOR_HEAP, heap, iid, &HEAP_IIDS, out)
 }
 
@@ -2705,6 +3505,29 @@ mod safety_tests {
 mod tests {
     use super::*;
     use crate::object::{S_OK, slot};
+
+    /// The per-thread copies of the shapes of placed views answer as the
+    /// shared table does, for more shapes than they hold (their slots taken
+    /// over by others and filled again), the second time round too.
+    #[test]
+    fn cached_shapes_answer_as_the_table_does() {
+        let shape = |n: u32| -> Shape {
+            let mut desc = [0u32; 14];
+            (desc[0], desc[1]) = (0x5ba9_0000 | n, n.rotate_left(7));
+            (n.is_multiple_of(3), desc, [n; 14])
+        };
+        let ids: Vec<u32> = (0..3 * CACHED as u32).map(|n| shapes_write().shape(shape(n)).unwrap()).collect();
+        for _ in 0..2 {
+            for (n, &id) in ids.iter().enumerate() {
+                assert_eq!(cached_shape_id(&shape(n as u32)), Some(id));
+                assert_eq!(cached_shape(id), Some(shape(n as u32)));
+            }
+        }
+        // A shape the table never had has no number, and no number past the
+        // table a shape.
+        assert_eq!(cached_shape_id(&shape(u32::MAX)), None);
+        assert_eq!(cached_shape(u32::MAX >> 10), None);
+    }
 
     #[test]
     fn single_range_dispatch_preserves_complete_descriptor_bytes() {
@@ -2849,7 +3672,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn records_copied_as_bytes_are_made_at_the_next_sync() {
-        use windows_sys::Win32::System::Memory::{
+        use crate::memcalls::sys::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -3475,4 +4298,21 @@ mod dynamic_slots_tests {
         release(h2);
         release(h1);
     }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn test_view_heap(count: u32) -> (This, u64) {
+    let desc = HeapDesc { kind: VIEWS_KIND, count, flags: SHADER_VISIBLE, nodes: 0 };
+    #[repr(C)]
+    struct Extended(HeapDesc, Placement);
+    let extended = Extended(desc, Placement { address: 0, size: 0 });
+    let mut h = std::ptr::null();
+    assert_eq!(create_heap(std::ptr::null(), &extended.0, &HEAP_IIDS[0], &mut h), crate::object::S_OK);
+    let start = heap(h).start;
+    (h, start)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn test_release_heap(h: This) {
+    release(h);
 }

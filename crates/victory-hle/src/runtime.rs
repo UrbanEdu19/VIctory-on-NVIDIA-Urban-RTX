@@ -3,14 +3,32 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::ThreadId;
 
 static MAIN_IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 
 /// Records where the title's main image is mapped. The title expects
 /// `GetModuleHandle(NULL)` and friends to return this, not our own exe.
+/// The remote block (`victory_gpu::remote`) is told the image's extent too:
+/// the only memory its code patches may change.
 pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
+    #[cfg(windows)]
+    if base != 0 {
+        let end = base as u64 + image_size(base) as u64;
+        victory_gpu::remote::set_title_image(base as u64, end);
+    }
     crate::image_watch::start(base);
+}
+
+/// The `SizeOfImage` of the image mapped at `base`.
+fn image_size(base: usize) -> usize {
+    // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and the
+    // 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
+    unsafe {
+        let nt = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
+        ((nt + 0x50) as *const u32).read_unaligned() as usize
+    }
 }
 
 pub fn main_image() -> Option<usize> {
@@ -20,48 +38,93 @@ pub fn main_image() -> Option<usize> {
     }
 }
 
+struct ImagePath {
+    base: usize,
+    path: PathBuf,
+    /// `Some(thread)` while a late-loaded title DLL is still initialising on
+    /// `thread`: visible there (for `GetModuleFileName`, `GetModuleHandle`,
+    /// `FreeLibrary` and re-entrant `LoadLibrary` inside `DllMain`) and hidden
+    /// from other threads until published.
+    pending_on: Option<ThreadId>,
+}
+
+impl ImagePath {
+    fn visible_to(&self, thread: ThreadId) -> bool {
+        self.pending_on.is_none_or(|owner| owner == thread)
+    }
+}
+
 /// Original file of each title image we mapped, by base address.
-static IMAGE_PATHS: Mutex<Vec<(usize, PathBuf)>> = Mutex::new(Vec::new());
+static IMAGE_PATHS: Mutex<Vec<ImagePath>> = Mutex::new(Vec::new());
+
+fn insert_image_path(base: usize, path: &Path, pending_on: Option<ThreadId>) {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    paths.retain(|e| e.base != base);
+    paths.push(ImagePath {
+        base,
+        path,
+        pending_on,
+    });
+}
 
 /// Records the file a title image was mapped from: the title asks for its
 /// own path (`GetModuleFileName`) to find its data, and must not get our
 /// cache copy.
 pub fn set_image_path(base: usize, path: &Path) {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    insert_image_path(base, path, None);
+}
+
+/// Records the original file of a late-loaded title image while its `DllMain`
+/// is running on the calling thread: visible to this thread only until
+/// [`publish_images`] succeeds or [`forget_image`] rolls it back.
+pub fn stage_image_path(base: usize, path: &Path) {
+    insert_image_path(base, path, Some(std::thread::current().id()));
+}
+
+/// Makes staged title images visible to every thread once their `DllMain`s
+/// have all succeeded.
+pub fn publish_images(bases: &[usize]) {
+    if bases.is_empty() {
+        return;
+    }
     let mut paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
-    paths.retain(|(b, _)| *b != base);
-    paths.push((base, path));
+    for entry in paths.iter_mut() {
+        if bases.contains(&entry.base) {
+            entry.pending_on = None;
+        }
+    }
 }
 
 /// Forgets a title image that was unmapped again.
 pub fn forget_image(base: usize) {
     let mut paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
-    paths.retain(|(b, _)| *b != base);
+    paths.retain(|e| e.base != base);
 }
 
 pub fn image_path(base: usize) -> Option<PathBuf> {
+    let me = std::thread::current().id();
     let paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
     paths
         .iter()
-        .find(|(b, _)| *b == base)
-        .map(|(_, p)| p.clone())
+        .find(|e| e.base == base && e.visible_to(me))
+        .map(|e| e.path.clone())
 }
 
 /// The title image (main image or a title DLL we mapped) that `address`
 /// lies in, by each image's `SizeOfImage`. The host loader does not know
 /// these images, so it cannot answer this itself.
 pub fn image_containing(address: usize) -> Option<usize> {
-    let size = |base: usize| -> usize {
-        // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and
-        // the 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
-        unsafe {
-            let nt = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
-            ((nt + 0x50) as *const u32).read_unaligned() as usize
-        }
-    };
+    let me = std::thread::current().id();
+    let size = image_size;
     let bases: Vec<usize> = {
         let paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
-        paths.iter().map(|(b, _)| *b).chain(main_image()).collect()
+        paths
+            .iter()
+            .filter(|e| e.visible_to(me))
+            .map(|e| e.base)
+            .chain(main_image())
+            .collect()
     };
     bases
         .into_iter()
@@ -76,11 +139,17 @@ pub fn title_dir() -> Option<PathBuf> {
 
 /// The title image whose original file is called `file` (any case).
 pub fn image_named(file: &str) -> Option<usize> {
+    let me = std::thread::current().id();
     let paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
     paths
         .iter()
-        .find(|(_, p)| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(file)))
-        .map(|(b, _)| *b)
+        .find(|e| {
+            e.visible_to(me)
+                && e.path
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(file))
+        })
+        .map(|e| e.base)
 }
 
 static TITLE_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -271,38 +340,46 @@ pub fn title() -> Title {
 #[cfg(windows)]
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
+    let efficiency = std::env::var_os("VICTORY_EFFICIENCY_MODE").is_some_and(|v| v == "1");
+    if let Err(error) = set_console_power_throttling(efficiency) {
+        tracing::warn!(%error, "ProcessPowerThrottling opt-out failed");
+    }
+    // SAFETY: plain process timer setting.
+    unsafe { timeBeginPeriod(1) };
+    ahead_of_other_programs();
+    victory_gpu::place_process();
+}
+
+#[cfg(windows)]
+fn set_console_power_throttling(efficiency: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
-    // Also: the system does not run this process at reduced speed (its
-    // "efficiency mode": lower clock, the slow cores of a hybrid processor)
-    // when its window is not the one in front, as while its owner works in
-    // another window or streams. The console has eight cores alike and no
-    // such mode. `VICTORY_EFFICIENCY_MODE=1` leaves the system its choice.
-    let execution = if std::env::var_os("VICTORY_EFFICIENCY_MODE").is_some_and(|v| v == "1") {
-        0
-    } else {
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+
+    // An explicit efficiency-mode choice leaves execution speed under system control.
+    let execution = if efficiency { 0 } else { PROCESS_POWER_THROTTLING_EXECUTION_SPEED };
+    let set = |mask| {
+        let keep = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: mask,
+            StateMask: 0,
+        };
+        // SAFETY: plain settings for this process; `keep` outlives the call.
+        let ok = unsafe {
+            SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32)
+        };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
     };
-    let keep = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | execution,
-        StateMask: 0,
-    };
-    // SAFETY: plain process settings; `keep` outlives the call.
-    unsafe {
-        SetProcessInformation(
-            GetCurrentProcess(),
-            ProcessPowerThrottling,
-            (&raw const keep).cast(),
-            size_of_val(&keep) as u32,
-        );
-        timeBeginPeriod(1);
+    match set(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | execution) {
+        // Windows 10 rejects the timer-resolution bit used on Windows 11.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            if efficiency { Ok(()) } else { set(execution) }
+        }
+        result => result,
     }
-    ahead_of_other_programs();
-    victory_gpu::place_process();
 }
 
 /// The title's streaming thread runs below normal priority (on the console
@@ -370,5 +447,58 @@ mod tests {
         assert_eq!(t.id, 0x639A_A8DD);
         assert_eq!(t.store_id, "9&C");
         assert_eq!(t.storage_bytes, 1024 << 20);
+    }
+
+    #[test]
+    fn staged_images_are_thread_private_until_published_or_forgotten() {
+        let base_a = 0x7000_0001_0000usize;
+        let base_b = 0x7000_0002_0000usize;
+        let name_a = "staged_visibility_a.dll";
+        let name_b = "staged_visibility_b.dll";
+
+        stage_image_path(base_a, Path::new(name_a));
+        stage_image_path(base_b, Path::new(name_b));
+
+        // The staging thread sees both entries.
+        assert_eq!(image_named(name_a), Some(base_a));
+        assert_eq!(image_named(name_b), Some(base_b));
+        assert!(image_path(base_a).is_some());
+        assert!(image_path(base_b).is_some());
+
+        // Another thread sees neither while they are staged.
+        let other_before = std::thread::spawn(move || {
+            (
+                image_named(name_a),
+                image_named(name_b),
+                image_path(base_a).is_some(),
+                image_path(base_b).is_some(),
+            )
+        })
+        .join()
+        .unwrap();
+        assert_eq!(other_before, (None, None, false, false));
+
+        // Publishing only `base_b` leaves `base_a` private to the staging thread.
+        publish_images(&[base_b]);
+        let other_mid = std::thread::spawn(move || {
+            (
+                image_named(name_a),
+                image_named(name_b),
+                image_path(base_a).is_some(),
+                image_path(base_b).is_some(),
+            )
+        })
+        .join()
+        .unwrap();
+        assert_eq!(other_mid, (None, Some(base_b), false, true));
+
+        // Forgetting `base_a` drops it without ever exposing it to other threads.
+        forget_image(base_a);
+        assert_eq!(image_named(name_a), None);
+        assert_eq!(image_path(base_a), None);
+
+        forget_image(base_b);
+        assert_eq!(image_named(name_b), None);
+        assert_eq!(image_path(base_b), None);
     }
 }

@@ -37,6 +37,8 @@ pub use victory_gpu::frame::decline_coupled_interval;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::frame_phase;
 pub use victory_gpu::frames_begun;
+#[cfg(windows)]
+pub use victory_gpu::cpu_mirror_files;
 
 pub mod awake;
 pub mod modules;
@@ -61,6 +63,13 @@ pub use victory_gpu::save_share;
 pub use victory_gpu::start_notice;
 #[cfg(windows)]
 pub use victory_gpu::reserve_upload_space;
+/// The build's graphics heap for `VICTORY_HEAP_TWIN` (experimental, off by
+/// default; `xmem` and `victory-gpu`'s `heap_twin`).
+#[cfg(windows)]
+pub use victory_gpu::heap_twin_layout;
+/// `VICTORY_CBV_ALIGN`'s level (0 without `VICTORY_HEAP_TWIN=1`).
+#[cfg(windows)]
+pub use victory_gpu::cbv_align_level;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

@@ -111,7 +111,7 @@ pub(crate) fn other_threads() -> Vec<u32> {
 /// beforehand (it may hold the heap lock).
 pub fn dump_stacks() {
     let ids = other_threads();
-    eprintln!("VIctory: stacks of {} threads", ids.len());
+    eprintln!("Victory: stacks of {} threads", ids.len());
     for id in ids {
         // SAFETY: opens a thread of our own process.
         let thread = unsafe {
@@ -204,7 +204,7 @@ pub(crate) fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32, usize)) {
         }
         if let Some(len) = got {
             copy[len..].fill(0);
-            unwind_copy(context.0, &copy, len, &mut frames);
+            unwind_copy(context.0, &copy, len, &mut frames, MAX_FRAMES);
         }
         got.is_some()
     });

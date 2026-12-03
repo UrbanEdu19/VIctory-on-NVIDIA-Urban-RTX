@@ -78,7 +78,7 @@ const MEM_TOP_DOWN: u32 = 0x10_0000;
 /// `VirtualAlloc2` in [4 GiB, 2^37): its address, or the error.
 fn allocate_in_window(len: usize, kind: u32) -> Result<usize, u32> {
     use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::Memory::{
+    use crate::memcalls::sys::{
         MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MemExtendedParameterAddressRequirements, PAGE_READWRITE, VirtualAlloc2,
     };
     // The directory of memory by address (`MEMORY_PAGES`, 64 KiB a page below
@@ -130,7 +130,7 @@ const EARLY_PIECE: usize = 64 << 20;
 
 /// Reserves [`EARLY`]; once, as early as the host is made.
 pub(crate) fn reserve_early() {
-    use windows_sys::Win32::System::Memory::MEM_RESERVE;
+    use crate::memcalls::sys::MEM_RESERVE;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
@@ -155,7 +155,7 @@ pub(crate) fn reserve_early() {
 
 /// A whole [`EARLY`] piece, committed, for a request of its size.
 fn from_early(len: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+    use crate::memcalls::sys::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
     if len != EARLY_PIECE {
         return None;
     }
@@ -190,7 +190,7 @@ static POOL: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 /// Reserves the pool (address space only, nothing committed). Called first
 /// thing in `main`; [`reserve`] does it otherwise.
 pub fn reserve_space() {
-    use windows_sys::Win32::System::Memory::MEM_RESERVE;
+    use crate::memcalls::sys::MEM_RESERVE;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // `VICTORY_UPLOAD_SPACE=0`: no pool; every arena is a reservation of
@@ -210,7 +210,7 @@ pub fn reserve_space() {
 
 /// `len` bytes of the pool committed, from the first piece with room.
 fn from_pool(len: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+    use crate::memcalls::sys::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
     static TOLD: std::sync::Once = std::sync::Once::new();
     let len = len.div_ceil(BLOCK).checked_mul(BLOCK)?;
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
@@ -232,6 +232,25 @@ fn from_pool(len: usize) -> Option<usize> {
     })
 }
 
+/// Serialise only the slow window search, not allocations from the pools.
+/// If it fails, other threads see the cooldown before entering the kernel.
+/// Time the cooldown from completion: a failed search can itself take seconds.
+fn search_after_backoff<T>(
+    last_failure: &Mutex<u64>,
+    now: impl Fn() -> u64,
+    search: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let mut last = last_failure.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != 0 && now().saturating_sub(*last) < 1000 {
+        return None;
+    }
+    let result = search();
+    if result.is_none() {
+        *last = now();
+    }
+    result
+}
+
 /// Fresh zeroed memory in [4 GiB, 2^37) (where the directory of memory by
 /// address reaches, `MEMORY_PAGES`), write-watched as the title's own
 /// pools are (copies then take only written pages). From [`EARLY`], then
@@ -241,23 +260,18 @@ fn from_pool(len: usize) -> Option<usize> {
 /// watchdog).
 pub(crate) fn reserve(len: usize) -> Option<usize> {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE};
-    static FAILED_AT_MS: AtomicU64 = AtomicU64::new(0);
+    use crate::memcalls::sys::{MEM_COMMIT, MEM_RESERVE};
+    static FAILED_AT_MS: Mutex<u64> = Mutex::new(0);
     static FAILURES: AtomicU64 = AtomicU64::new(0);
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     reserve_space();
     if let Some(at) = from_early(len).or_else(|| from_pool(len)) {
         return Some(at);
     }
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
-    let failed = FAILED_AT_MS.load(Relaxed);
-    if failed != 0 && now < failed + 1000 {
-        return None;
-    }
-    match allocate_in_window(len, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH) {
+    let now = || START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    search_after_backoff(&FAILED_AT_MS, now, || match allocate_in_window(len, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH) {
         Ok(at) => Some(at),
         Err(error) => {
-            FAILED_AT_MS.store(now, Relaxed);
             let n = FAILURES.fetch_add(1, Relaxed) + 1;
             if n.is_power_of_two() {
                 tracing::warn!(
@@ -269,7 +283,7 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
             }
             None
         }
-    }
+    })
 }
 
 impl Upload {
@@ -342,6 +356,37 @@ pub(crate) fn block(address: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cooldown_starts_when_the_failed_search_finishes() {
+        let last = Mutex::new(0);
+        let clock = std::cell::Cell::new(1);
+        assert_eq!(search_after_backoff::<usize>(&last, || clock.get(), || {
+            clock.set(5001);
+            None
+        }), None);
+        clock.set(6000);
+        assert_eq!(search_after_backoff::<usize>(&last, || clock.get(), || panic!("still cooling down")), None);
+        clock.set(6001);
+        assert_eq!(search_after_backoff(&last, || clock.get(), || Some(42)), Some(42));
+    }
+
+    #[test]
+    fn simultaneous_failed_searches_enter_the_kernel_only_once() {
+        let last = Mutex::new(0);
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    assert_eq!(search_after_backoff::<usize>(&last, || 1, || {
+                        attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        None
+                    }), None);
+                });
+            }
+        });
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn a_failed_commit_can_retry_the_same_reservation() {

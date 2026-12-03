@@ -347,12 +347,23 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // RAY TRACING on the card's cores where it has them, for both launchers.
+        crate::play::prefer_hardware_rt_env();
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
     if let Some(dir) = cfg.prepare_page_files()? {
         victory_hle::modules::xmem::use_page_files(dir);
+    }
+    if std::env::var("VICTORY_CARD_CPU_FILE").as_deref() == Ok("1") {
+        // cache_subdir enforces the asset policy; the absolute path survives
+        // a title changing its process working directory after startup.
+        let folder = match crate::play::linux_tmpfs_mirrors() {
+            Some(folder) => folder,
+            None => cfg.cache_subdir("cpu-mirrors")?.canonicalize()?,
+        };
+        victory_hle::cpu_mirror_files(folder)?;
     }
     // DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`): Streamline
     // is loaded before anything of the title or the host GPU, and fails soft;
@@ -378,7 +389,39 @@ pub fn run(
         );
         asked.mode = mode;
     }
+    // Series S with the larger output (`VICTORY_NATIVE_1440P`, and `VICTORY_NATIVE_SIZE=3840x2160`)
+    // and DLSS: a scene no larger than the 1280x720 the title has room for.
+    let s_output = [native_1440p::width(), native_1440p::height()];
+    let s_larger = asked.series_s && asked.dlss && output_1440p;
+    let mode = if s_larger { asked.mode.for_series_s_output(s_output) } else { asked.mode };
+    if mode != asked.mode {
+        println!(
+            "upscaling      Series S at a {}x{} output: {} instead of {} (a scene of 1280x720 at most)",
+            s_output[0],
+            s_output[1],
+            mode.name(),
+            asked.mode.name()
+        );
+    }
+    let mode_asked = std::mem::replace(&mut asked.mode, mode);
     let available = victory_hle::streamline::init(&asked);
+    if s_larger && !available.dlss {
+        // Without DLSS the title's own FidelityFX sizes the scene (`upscaler_mode`).
+        asked.mode = mode_asked;
+    }
+    // Series S with a larger output but no DLSS (not asked, off, or not available): the scene
+    // would be 2560x1440 and the title stops at boot with a scene of 1080 lines or more (cafe,
+    // #313). Keep the game's 1920x1080: the output patch is not written. Known here, before
+    // any patch: `available.dlss` is what `streamline::init` made of the files and the request.
+    if series_s_larger_output_left_out(asked.series_s, output_1440p, available.dlss) {
+        println!("display        Series S: VICTORY_NATIVE_1440P left out: a larger output needs DLSS (without it the scene would be 2560x1440 and the title stops at boot); the game's 1920x1080 stays");
+        // SAFETY: nothing else runs yet; the later readers (the patch below, the draw path) see it unset.
+        unsafe {
+            for v in ["VICTORY_NATIVE_1440P", "VICTORY_RENDER_1080P", "VICTORY_NATIVE_SIZE"] {
+                std::env::remove_var(v);
+            }
+        }
+    }
     let pc_fsr = execute
         && !available.dlss
         && std::env::var("VICTORY_PC_FSR").as_deref() == Ok("1")
@@ -396,7 +439,12 @@ pub fn run(
     let pc_mode = pc_fsr && matches!(console, Console::SeriesX);
     let (upscaler, changed) = upscaler_mode(
         available.dlss || available.framegen || available.fsr_framegen || pc_mode || fsr_path,
-        available.dlss,
+        // The PC upscaler takes the title's upscalings as DLSS does, so the
+        // Series X "no DLSS" refusal is not for it. Passing `available.dlss`
+        // alone, as the combine did, left the title's FidelityFX path out
+        // and no PC upscaler was ever made (VICTORY_PC_FSR=1 run, 2026-11-29:
+        // "upscaler available", then no context created). As AwkGrep256's c2717306 had it.
+        available.dlss || pc_mode,
         asked.series_s,
         asked.mode,
     );
@@ -467,11 +515,12 @@ pub fn run(
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
+        // Series S: its UI pool grown as well (`native_1440p::prepare`).
+        let series_s = matches!(console, Console::SeriesS);
         if upscaler.is_some() && render_1080p {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none())
+        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none(), series_s)
             .map_err(|e| if build.is_some() { e } else { e.context(changed_copy(exe)) })?;
         // The display mode reported to the title stays the 3840x2160 default
         // (`dxgi::display_size`), as on Series S: the output is 1440p from the
@@ -489,14 +538,14 @@ pub fn run(
                     native_1440p::height(),
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("images/native-{}x{}-upscaler-{}-sdr", native_1440p::width(), native_1440p::height(), mode.name()))?
+                cfg.cache_subdir(&format!("images/native-{}x{}-upscaler-{}-sdr{}", native_1440p::width(), native_1440p::height(), mode.name(), if series_s { "-s" } else { "" }))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
                 println!("display        {}x{} SDR, scene {w}x{h}", native_1440p::width(), native_1440p::height());
-                cfg.cache_subdir(&format!("images/{}-{}x{}-sdr", if render_1080p { "1080p-to" } else { "native" }, native_1440p::width(), native_1440p::height()))?
+                cfg.cache_subdir(&format!("images/{}-{}x{}-sdr{}", if render_1080p { "1080p-to" } else { "native" }, native_1440p::width(), native_1440p::height(), if series_s { "-s" } else { "" }))?
             }
         }
     } else if let Some(mode) = upscaler {
@@ -538,18 +587,38 @@ pub fn run(
     } else {
         cfg.cache_subdir("images")?
     };
-    // Room for a full-size scene on Series X (`heap_budget`): the title's
-    // render-target heap and its scene pool made bigger, each in a folder of
-    // its own beside the others.
+    // Room for a full-size scene on Series X, or for a larger output on
+    // Series S (`heap_budget`): the title's render-target heap (both) and its
+    // scene pool (both) made bigger, each in a folder of its own beside
+    // the others.
     let series_x = matches!(console, Console::SeriesX);
-    let images = match heap_budget::rt_heap_asked().filter(|_| series_x) {
-        Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, bytes) {
+    let rt_heap = if series_x { &heap_budget::SERIES_X } else { &heap_budget::SERIES_S };
+    // Series S at 3840x2160 with DLSS: the Series X's sizes unless others are asked for.
+    let s_4k = !series_x && s_larger && available.dlss && s_output == [3840, 2160];
+    if s_4k {
+        println!("display        3840x2160 on Series S is experimental: on a card under 10 GB it may run out of video memory, stutter or crash (one test peaked at 5.6 GB)");
+    }
+    let images = match heap_budget::rt_heap_asked(rt_heap).or(s_4k.then_some(heap_budget::S_4K_RT_HEAP)) {
+        Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, rt_heap, bytes) {
             Ok(()) => {
-                println!("memory         render-target heap {} MB (stock 2199 MB)", bytes >> 20);
+                println!("memory         render-target heap {} MB (stock {} MB)", bytes >> 20, rt_heap.stock_heap >> 20);
                 image_folder_with(&images, &format!("rtheap{}", bytes >> 20))?
             }
             Err(e) => {
                 println!("memory         the render-target heap was not made bigger: {e:#}");
+                images
+            }
+        },
+        None => images,
+    };
+    let images = match heap_budget::scene_pool_s_asked().or(s_4k.then_some(heap_budget::S_4K_SCENE_POOL)).filter(|_| !series_x) {
+        Some(units) => match heap_budget::prepare_scene_pool_s(&mut prepared, units) {
+            Ok(()) => {
+                println!("memory         scene pool {} MB (stock 297 MB)", units / 16);
+                image_folder_with(&images, &format!("scenepool{}", units / 16))?
+            }
+            Err(e) => {
+                println!("memory         the scene pool was not made bigger: {e:#}");
                 images
             }
         },
@@ -633,7 +702,7 @@ pub fn run(
     let absent = absent_title_dlls(&imported, &mapped, &wanted);
     if !absent.is_empty() {
         let message = format!(
-            "{} not in {}, and neither the host nor VIctory provides {}: the package is \
+            "{} not in {}, and neither the host nor Victory provides {}: the package is \
              incomplete; copy every file of the package next to the executable",
             absent.join(", "),
             title_dir.display(),
@@ -686,13 +755,62 @@ pub fn run(
     // generation is on (bound as before otherwise).
     let interposed = victory_hle::modules::fidelityfx::Interpose { inner: &with_dlls };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
-    if execute && std::env::var_os("VICTORY_PROMPTS").is_none_or(|mode| mode == "keys") {
-        show_keys_in_prompts(&image, build);
+    // Prompts follow the settings: keyboard keys when CONTROLS is KEYBOARD or
+    // MOUSE AND KEYBOARD is on, PlayStation buttons when CONTROLS is DUALSENSE
+    // or VICTORY_PROMPTS is playstation (or auto with a PlayStation pad
+    // connected at the start), the title's own Xbox pictures otherwise. (Keys
+    // used to be drawn unless VICTORY_PROMPTS said otherwise, so players on a
+    // pad saw keys.)
+    if execute && keyboard_selected() {
+        redraw_prompts(&image, build, victory_game::prompts::Style::KeyCaps);
+    } else if execute && playstation_selected() {
+        redraw_prompts(&image, build, victory_game::prompts::Style::PlayStation);
+    } else if execute {
+        println!(
+            "prompts        gamepad pictures: CONTROLS is not KEYBOARD or DUALSENSE, MOUSE AND KEYBOARD is off and VICTORY_PROMPTS is not playstation (or auto with a PlayStation pad connected)"
+        );
+    }
+    // The known build's graphics heap, for `VICTORY_HEAP_TWIN=1` (experimental,
+    // off by default): with the switch off, or for another build, nothing
+    // changes (`victory-gpu`'s `heap_twin`).
+    #[cfg(windows)]
+    if execute && let Some(heap) = build.and_then(|b| b.graphics_heap) {
+        victory_hle::heap_twin_layout(heap.total, heap.prefix, heap.kind);
+    }
+    // `VICTORY_CBV_ALIGN=1|2` with `VICTORY_HEAP_TWIN=1` (experimental, off by
+    // default): the known build's constant buffers placed at 256 bytes
+    // (`victory_loader::cbv_align`), each place checked first.
+    #[cfg(windows)]
+    if execute
+        && let Some(cbv) = build.and_then(|b| b.cbv_align)
+        && victory_hle::cbv_align_level() > 0
+    {
+        use victory_loader::cbv_align::{Detour, Plan, Swap, install};
+        let swap = |p: &victory_game::CodePatch| Swap { name: p.name, rva: p.rva as usize, expect: p.expect, write: p.write };
+        let plan = Plan {
+            pool: cbv.pool.iter().map(swap).collect(),
+            view_block: Some(swap(&cbv.view_block)),
+            heap_shifts: cbv.heap_shifts.iter().map(swap).collect(),
+            heap_rounds: cbv.heap_rounds.iter().map(|d| Detour { name: d.name, rva: d.rva as usize, expect: d.expect, body: d.body }).collect(),
+        };
+        let level = victory_hle::cbv_align_level();
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the original executable's hash matched this build; the
+        // image stays mapped and nothing of it has run yet.
+        let done = unsafe { install(image.base(), size, level, &plan) };
+        println!(
+            "constants      at 256 bytes (VICTORY_CBV_ALIGN={level}): {} of {} pool places{}",
+            done.pool,
+            plan.pool.len(),
+            if level >= 2 { format!(", per-view block {}, material heap {}", if done.view_block { "changed" } else { "left" }, if done.heap { "changed" } else { "left" }) } else { String::new() }
+        );
     }
     if execute {
         let size = image.info().size_of_image as usize;
+        // (`auto`: the known build's places, from `victory-game`.)
+        let known = build.map_or(&[][..], |b| b.write_sites);
         // SAFETY: the image stays mapped, and nothing of it has run yet.
-        unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
     }
     // Descriptor heap hooks (VICTORY_HEAP_HOOKS=1): every store of the title's
     // into its view heap goes through our view of its pages and notes its
@@ -778,7 +896,7 @@ pub fn run(
     // would otherwise save no picture and say nothing.
     #[cfg(not(feature = "diagnostics"))]
     if std::env::var_os("VICTORY_CAPTURE").is_some() {
-        eprintln!("VIctory: VICTORY_CAPTURE is set, but this build has no diagnostics feature: nothing is captured");
+        eprintln!("Victory: VICTORY_CAPTURE is set, but this build has no diagnostics feature: nothing is captured");
     }
     quiet_title_watchdog(image.base(), image.info().size_of_image as usize);
     let late = LateDlls {
@@ -823,23 +941,122 @@ pub fn run(
     Ok(())
 }
 
+/// Whether the settings ask for keyboard prompts: CONTROLS is KEYBOARD
+/// (`VICTORY_CONTROLS=keyboard`) or MOUSE AND KEYBOARD is on (`VICTORY_MNK=1`).
+fn keyboard_selected() -> bool {
+    keyboard_selected_by(std::env::var("VICTORY_CONTROLS").ok().as_deref(), std::env::var("VICTORY_MNK").ok().as_deref())
+        && !xbox_asked(std::env::var("VICTORY_PROMPTS").ok().as_deref())
+}
+
+fn keyboard_selected_by(controls: Option<&str>, mnk: Option<&str>) -> bool {
+    controls.is_some_and(|c| c.eq_ignore_ascii_case("keyboard")) || mnk == Some("1")
+}
+
+/// `VICTORY_PROMPTS=xbox`: the title's own Xbox pictures whatever CONTROLS and
+/// MOUSE AND KEYBOARD say (players on keyboard and mouse who know the pad's
+/// buttons better than our key caps).
+fn xbox_asked(prompts: Option<&str>) -> bool {
+    prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox"))
+}
+
+/// Whether the settings ask for PlayStation prompts, when they do not ask
+/// for keyboard ones: CONTROLS is DUALSENSE (`VICTORY_CONTROLS=dualsense`),
+/// or `VICTORY_PROMPTS=playstation` (a PlayStation pad through a remapper,
+/// say), or `VICTORY_PROMPTS=auto` with a PlayStation pad connected at the
+/// start (the title reads its icon movie once, so a pad connected later
+/// changes nothing until the next start).
+fn playstation_selected() -> bool {
+    let prompts = std::env::var("VICTORY_PROMPTS").ok();
+    playstation_selected_by(std::env::var("VICTORY_CONTROLS").ok().as_deref(), prompts.as_deref())
+        || prompts.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("auto")) && {
+            let found = victory_hle::modules::gameinput::playstation_pad_present();
+            println!(
+                "prompts        VICTORY_PROMPTS=auto: {}",
+                if found { "a PlayStation pad is connected" } else { "no PlayStation pad connected" }
+            );
+            found
+        }
+}
+
+fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> bool {
+    controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
+        || prompts.is_some_and(|p| p.eq_ignore_ascii_case("playstation"))
+}
+
+#[cfg(test)]
+mod prompt_choice_tests {
+    use super::{keyboard_selected_by, playstation_selected_by};
+
+    /// Keys only when keyboard is selected; a pad setting or nothing set gives the Xbox pictures.
+    #[test]
+    fn keys_only_when_keyboard_is_selected() {
+        assert!(keyboard_selected_by(Some("keyboard"), None));
+        assert!(keyboard_selected_by(None, Some("1")));
+        assert!(keyboard_selected_by(Some("gamepad"), Some("1")));
+        assert!(!keyboard_selected_by(None, None));
+        assert!(!keyboard_selected_by(Some("gamepad"), None));
+        assert!(!keyboard_selected_by(Some("dualsense"), Some("0")));
+    }
+
+    /// `VICTORY_PROMPTS=xbox` keeps the Xbox pictures; other values do not ask for them.
+    #[test]
+    fn xbox_pictures_when_asked() {
+        assert!(super::xbox_asked(Some("xbox")));
+        assert!(super::xbox_asked(Some("Xbox")));
+        assert!(!super::xbox_asked(Some("playstation")));
+        assert!(!super::xbox_asked(None));
+        assert!(!playstation_selected_by(None, Some("xbox")));
+    }
+
+    /// PlayStation buttons with CONTROLS DUALSENSE or VICTORY_PROMPTS=playstation; the
+    /// keyboard modes are asked first, so they still give keys.
+    #[test]
+    fn playstation_buttons_with_dualsense_or_when_asked() {
+        assert!(playstation_selected_by(Some("dualsense"), None));
+        assert!(playstation_selected_by(None, Some("playstation")));
+        assert!(playstation_selected_by(Some("gamepad"), Some("PlayStation")));
+        assert!(!playstation_selected_by(None, None));
+        assert!(!playstation_selected_by(Some("gamepad"), None));
+        assert!(!playstation_selected_by(None, Some("gamepad")));
+        assert!(!playstation_selected_by(Some("keyboard"), Some("keys")));
+    }
+}
+
+/// Places the hook that redraws the title's Xbox button pictures in `style`:
+/// key caps or a PlayStation pad's buttons.
 #[cfg(windows)]
-fn show_keys_in_prompts(
+fn redraw_prompts(
     image: &victory_loader::LoadedImage,
     build: Option<&victory_game::KnownBuild>,
+    style: victory_game::prompts::Style,
 ) {
+    use victory_game::prompts::Style;
+    let what = match style {
+        Style::KeyCaps => "keyboard keys",
+        Style::PlayStation => "PlayStation symbols",
+    };
     let Some(build) = build else {
-        println!("prompts        gamepad pictures: keyboard prompts require a known build");
+        println!("prompts        gamepad pictures: {what} require a known build");
         return;
     };
-    if std::env::var_os("VICTORY_MNK_BINDINGS").is_some() {
-        println!("prompts        gamepad pictures: keyboard prompts use the stock Victory bindings");
-        return;
+    if style == Style::KeyCaps {
+        if !victory_hle::modules::gameinput::uses_stock_key_prompts() {
+            println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
+            return;
+        }
+        // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
+        // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
+        // while playing shows after the next start.
+        if let Some(keys) = victory_hle::modules::gameinput::prompt_keys() {
+            victory_game::prompts::use_bound_keys(keys);
+        }
+        // Letters as the player's keyboard prints them (Z for forward on AZERTY).
+        victory_game::prompts::use_printed_letters(victory_hle::modules::gameinput::printed_letters());
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.
-    match unsafe { victory_game::prompts::hook::install(image, build.key_prompts) } {
-        Ok(()) => println!("prompts        keyboard keys: hook placed"),
+    match unsafe { victory_game::prompts::hook::install(image, build.key_prompts, style) } {
+        Ok(()) => println!("prompts        {what}: hook placed"),
         Err(refused) => println!("prompts        gamepad pictures: {refused}"),
     }
 }
@@ -850,6 +1067,15 @@ fn show_keys_in_prompts(
 fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) {
     victory_loader::dump_stacks_on_schedule();
     victory_loader::profile_on_schedule(victory_hle::frame_phase);
+    // `VICTORY_PROFILE=1`: the sampling profiler, its files beside the log
+    // (`victory play` names one), else in `<cache>/logs`.
+    victory_loader::sample_on_request(|| {
+        let beside_log = std::env::var_os("VICTORY_LOG_FILE")
+            .filter(|p| !p.is_empty())
+            .and_then(|p| Some(std::path::PathBuf::from(p).parent()?.to_path_buf()))
+            .filter(|dir| !dir.as_os_str().is_empty());
+        beside_log.or_else(|| cfg.cache_subdir("logs").ok())
+    });
     victory_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);
@@ -891,7 +1117,7 @@ fn watch(base: usize, size: usize) {
                 // SAFETY: four bytes inside the mapped image, checked above.
                 let value = unsafe { ((base + rva) as *const u32).read_volatile() };
                 if *seen != Some(value) {
-                    eprintln!("VIctory: title+{rva:#x} = {value:#x}");
+                    eprintln!("Victory: title+{rva:#x} = {value:#x}");
                     *seen = Some(value);
                 }
             }
@@ -929,7 +1155,7 @@ fn timers(base: usize, size: usize) {
                 })
                 .collect();
             eprintln!(
-                "VIctory: the title's timers at {} ms: frame_us {} limiter {} frames {}; timers (time ms, frames, step s, step ms): {}",
+                "Victory: the title's timers at {} ms: frame_us {} limiter {} frames {}; timers (time ms, frames, step s, step ms): {}",
                 start.elapsed().as_millis(),
                 u32_at(FRAME_US),
                 u32_at(LIMITER_ON) & 0xff,
@@ -963,11 +1189,11 @@ fn quiet_title_watchdog(base: usize, size: usize) {
     // SAFETY: inside the mapped image (checked above); code is readable.
     let found = unsafe { std::slice::from_raw_parts((base + TRAP) as *const u8, TRAP_BYTES.len()) };
     if found != TRAP_BYTES {
-        eprintln!("VIctory: the title's watchdog was not found where it is in the image this was made for: left alone");
+        eprintln!("Victory: the title's watchdog was not found where it is in the image this was made for: left alone");
         return;
     }
     eprintln!(
-        "VIctory: the title's 30 s watchdog is told to quit, so a long stall is not ended as a crash at +0x23cf683 \
+        "Victory: the title's 30 s watchdog is told to quit, so a long stall is not ended as a crash at +0x23cf683 \
          (VICTORY_TITLE_WATCHDOG=1: left alone)"
     );
     let flag = base + QUIT;
@@ -980,7 +1206,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
         }
     });
     if let Err(error) = started {
-        eprintln!("VIctory: the title's watchdog could not be told to quit: {error}");
+        eprintln!("Victory: the title's watchdog could not be told to quit: {error}");
     }
 }
 
@@ -1091,7 +1317,36 @@ impl LateDlls {
         file: &str,
         show: impl Fn(&str, victory_loader::BindReport),
     ) -> Result<Option<usize>> {
-        use victory_hle::runtime::{forget_image, image_named, set_image_path};
+        self.load_with(
+            file,
+            |wanted| victory_loader::load_title_dll(file, &self.title_dir, &self.cache_dir, wanted),
+            |name, dll, resolver| {
+                println!(
+                    "title dll      {name} at {:#x} (loaded by the title)",
+                    dll.base()
+                );
+                show(name, dll.bind_imports(resolver, self.policy)?);
+                Ok(())
+            },
+            |_, dll| {
+                // SAFETY: bound above, dependencies attached first.
+                unsafe { dll.attach() }
+            },
+        )
+    }
+
+    fn load_with(
+        &self,
+        file: &str,
+        map: impl FnOnce(&dyn Fn(&str) -> bool) -> Result<Vec<(String, victory_loader::LoadedImage)>>,
+        mut bind: impl FnMut(
+            &str,
+            &victory_loader::LoadedImage,
+            &dyn victory_loader::ImportResolver,
+        ) -> Result<()>,
+        mut attach: impl FnMut(&str, &victory_loader::LoadedImage) -> Result<()>,
+    ) -> Result<Option<usize>> {
+        use victory_hle::runtime::{forget_image, image_named, publish_images, stage_image_path};
         // Waits while another thread initialises a DLL; a `DllMain` that
         // loads another DLL re-enters.
         self.lock.hold(|| {
@@ -1101,12 +1356,7 @@ impl LateDlls {
             let new = {
                 let mut mapped = self.mapped.lock().unwrap_or_else(|e| e.into_inner());
                 let wanted = |dll: &str| title_dll(&self.host, dll) && image_named(dll).is_none();
-                let new = victory_loader::load_title_dll(
-                    file,
-                    &self.title_dir,
-                    &self.cache_dir,
-                    &wanted,
-                )?;
+                let new = map(&wanted)?;
                 let hle = victory_hle::HleResolver::new(self.host.clone());
                 let old = victory_loader::WithTitleDlls {
                     inner: &hle,
@@ -1119,31 +1369,43 @@ impl LateDlls {
                 // As at startup: Bink imports of DLLs loaded later too
                 // (VICTORY_SKIP_BINK; bound as before otherwise).
                 let resolver = victory_hle::modules::bink::SkipMovies { inner: &resolver };
-                for (name, dll) in &new {
-                    println!(
-                        "title dll      {name} at {:#x} (loaded by the title)",
-                        dll.base()
-                    );
-                    show(name, dll.bind_imports(&resolver, self.policy)?);
-                    set_image_path(dll.base(), &self.title_dir.join(name));
+                let bound = (|| -> Result<()> {
+                    for (name, dll) in &new {
+                        bind(name, dll, &resolver)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = bound {
+                    for (_, dll) in new.into_iter().rev() {
+                        // SAFETY: never attached or published, so no title code holds it.
+                        unsafe { dll.unload() };
+                    }
+                    return Err(error);
                 }
-                // Visible before their `DllMain`s run, which may load more.
+                for (name, dll) in &new {
+                    stage_image_path(dll.base(), &self.title_dir.join(name));
+                }
+                // Visible to this thread before their `DllMain`s run (which
+                // may load more), and hidden from other threads until every
+                // `DllMain` in this batch succeeds.
                 mapped.extend(new.iter().cloned());
                 new
             };
+            if new.is_empty() {
+                return Ok(None);
+            }
             let failed = new.iter().enumerate().find_map(|(i, (name, dll))| {
-                // SAFETY: bound above, dependencies attached first.
-                let attached = unsafe { dll.attach() };
-                attached
+                attach(name, dll)
                     .err()
                     .map(|e| (i, e.context(format!("attaching {name}"))))
             });
+            let bases: Vec<_> = new.iter().map(|(_, d)| d.base()).collect();
             let Some((i, error)) = failed else {
+                publish_images(&bases);
                 return Ok(new.last().map(|(_, dll)| dll.base()));
             };
             // As `LoadLibrary` does when a `DllMain` fails: detach what this
             // load attached (the failed one too) and unmap all of it.
-            let bases: Vec<_> = new.iter().map(|(_, d)| d.base()).collect();
             self.mapped
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1152,9 +1414,9 @@ impl LateDlls {
                 // SAFETY: attached (or failing to) on this thread just now.
                 unsafe { done.detach() };
             }
-            for (_, dll) in new {
+            for (_, dll) in new.into_iter().rev() {
                 forget_image(dll.base());
-                // SAFETY: detached, and no title code holds it yet.
+                // SAFETY: detached, and never published to any other thread.
                 unsafe { dll.unload() };
             }
             Err(error)
@@ -1248,9 +1510,511 @@ mod absent_tests {
     }
 }
 
+/// Whether Series S's larger output (`VICTORY_NATIVE_1440P`, `VICTORY_RENDER_1080P`) is left out:
+/// it needs DLSS (without it the scene is the output's size, and the title stops at boot with
+/// a scene of 1080 lines or more). Series X is not affected.
+fn series_s_larger_output_left_out(series_s: bool, output_1440p: bool, dlss_available: bool) -> bool {
+    series_s && output_1440p && !dlss_available
+}
+
+#[cfg(test)]
+mod larger_output_tests {
+    use super::series_s_larger_output_left_out as left_out;
+
+    #[test]
+    fn series_s_larger_output_needs_dlss() {
+        assert!(left_out(true, true, false), "Series S, 1440p, no DLSS: left out");
+        assert!(!left_out(true, true, true), "Series S, 1440p, DLSS: applied");
+        assert!(!left_out(false, true, false), "Series X, no DLSS: unchanged");
+        assert!(!left_out(true, false, false), "Series S, no larger output asked: nothing to leave out");
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("victory-late-dll-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Writes a real PE DLL (a copy of Windows' `version.dll` with a unique
+    /// trailing overlay tag so each test DLL gets its own prepared cache file
+    /// and its own distinct Windows `HMODULE` / base address).
+    fn write_unique_dll(dir: &Path, name: &str, tag: &[u8]) {
+        let mut bytes = std::fs::read(
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\version.dll"),
+        )
+        .unwrap();
+        bytes.extend_from_slice(tag);
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    fn load_prepared(
+        title_dir: &Path,
+        cache_dir: &Path,
+        name: &str,
+    ) -> victory_loader::LoadedImage {
+        let original = std::fs::read(title_dir.join(name)).unwrap();
+        let prepared = victory_loader::prepare(&original).unwrap();
+        victory_loader::load(&prepared, cache_dir).unwrap()
+    }
+
+    fn is_module_mapped(base: usize) -> bool {
+        const FROM_ADDRESS: u32 = 0x4;
+        const UNCHANGED_REFCOUNT: u32 = 0x2;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleExW(
+                flags: u32,
+                module_name: *const u16,
+                module: *mut *mut c_void,
+            ) -> i32;
+        }
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: `FROM_ADDRESS | UNCHANGED_REFCOUNT` queries whether `base`
+        // currently falls inside a mapped module without mutating refcounts.
+        unsafe {
+            GetModuleHandleExW(
+                FROM_ADDRESS | UNCHANGED_REFCOUNT,
+                base as *const u16,
+                &mut handle,
+            ) != 0
+        }
+    }
+
+    fn wide_nul(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn late_dlls(title_dir: &Path, cache_dir: &Path) -> Arc<super::LateDlls> {
+        let mut host = victory_hle::HostPolicy::default();
+        // `System32\version.dll` imports `msvcrt.dll`, which is outside the
+        // console's default UCRT allowlist.
+        host.allow.push("msvcrt.dll".to_owned());
+        Arc::new(super::LateDlls {
+            host,
+            title_dir: title_dir.to_owned(),
+            cache_dir: cache_dir.to_owned(),
+            policy: victory_loader::UnimplementedPolicy::ReturnZero,
+            mapped: Mutex::new(Vec::new()),
+            lock: super::LoaderLock::default(),
+        })
+    }
+
+    fn cleanup_loaded(late: &super::LateDlls, bases: &[usize]) {
+        let mut removed = Vec::new();
+        {
+            let mut mapped = late.mapped.lock().unwrap();
+            let mut i = 0;
+            while i < mapped.len() {
+                if bases.contains(&mapped[i].1.base()) {
+                    removed.push(mapped.remove(i).1);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for dll in removed.into_iter().rev() {
+            victory_hle::runtime::forget_image(dll.base());
+            // SAFETY: test teardown after all observer threads joined.
+            unsafe {
+                dll.detach();
+                dll.unload();
+            }
+        }
+    }
+
+    /// Serialises tests that inspect freed `HMODULE` addresses so a sibling
+    /// test cannot remap a freshly-unloaded address before the assertion runs.
+    static MODULE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn late_dll_stays_hidden_from_other_threads_during_attach_and_rolls_back_on_failure() {
+        let _serial = MODULE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use victory_hle::modules::kernel::{GetModuleFileNameW, GetModuleHandleW};
+        use victory_hle::runtime::{image_named, image_path};
+
+        let title = TempDir::new("fail-title");
+        let cache = TempDir::new("fail-cache");
+        let dep_name = "late_fail_dep.dll";
+        let top_name = "late_fail_top.dll";
+        write_unique_dll(title.path(), dep_name, b"late-fail-dep-1");
+        write_unique_dll(title.path(), top_name, b"late-fail-top-1");
+        let late = late_dlls(title.path(), cache.path());
+
+        let entered = Arc::new(Barrier::new(2));
+        let checked = Arc::new(Barrier::new(2));
+        let bases = Arc::new(Mutex::new((0usize, 0usize)));
+
+        let observer_entered = entered.clone();
+        let observer_checked = checked.clone();
+        let observer_bases = bases.clone();
+        let observer = std::thread::spawn(move || {
+            observer_entered.wait();
+            let (dep_base, top_base) = *observer_bases.lock().unwrap();
+            let seen = (
+                image_named(dep_name),
+                image_named(top_name),
+                GetModuleHandleW(wide_nul(dep_name).as_ptr()) as usize,
+                GetModuleHandleW(wide_nul(top_name).as_ptr()) as usize,
+                image_path(dep_base),
+                image_path(top_base),
+            );
+            observer_checked.wait();
+            seen
+        });
+
+        let title_dir = title.path().to_owned();
+        let cache_dir = cache.path().to_owned();
+        let outcome = late.load_with(
+            top_name,
+            |_| {
+                let dep = load_prepared(&title_dir, &cache_dir, dep_name);
+                let top = load_prepared(&title_dir, &cache_dir, top_name);
+                *bases.lock().unwrap() = (dep.base(), top.base());
+                Ok(vec![(dep_name.to_owned(), dep), (top_name.to_owned(), top)])
+            },
+            |_, dll, resolver| {
+                dll.bind_imports(resolver, late.policy)?;
+                Ok(())
+            },
+            |name, dll| {
+                // SAFETY: bound above; real `version.dll` attach so rollback detach is valid.
+                unsafe { dll.attach() }?;
+                if name == top_name {
+                    // The loading thread itself must still see both DLLs inside `DllMain`.
+                    let (dep_base, top_base) = *bases.lock().unwrap();
+                    assert_eq!(image_named(dep_name), Some(dep_base));
+                    assert_eq!(image_named(top_name), Some(top_base));
+                    let mut buf = [0u16; 512];
+                    let len = GetModuleFileNameW(
+                        dll.base() as *mut c_void,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                    ) as usize;
+                    let reported = String::from_utf16_lossy(&buf[..len]);
+                    assert!(
+                        reported.to_ascii_lowercase().ends_with(top_name),
+                        "loading thread should see title path during DllMain, got {reported}"
+                    );
+                    entered.wait();
+                    checked.wait();
+                    anyhow::bail!("DllMain returned FALSE");
+                }
+                Ok(())
+            },
+        );
+
+        let (other_dep, other_top, other_dep_h, other_top_h, other_dep_path, other_top_path) =
+            observer.join().unwrap();
+        assert!(outcome.is_err(), "failed attach must propagate error");
+
+        assert_eq!(
+            other_dep, None,
+            "other thread observed dep before attach finished"
+        );
+        assert_eq!(
+            other_top, None,
+            "other thread observed top before attach finished"
+        );
+        assert_eq!(other_dep_h, 0, "GetModuleHandleW exposed unattached dep");
+        assert_eq!(other_top_h, 0, "GetModuleHandleW exposed unattached top");
+        assert_eq!(
+            other_dep_path, None,
+            "image_path exposed unattached dep to other thread"
+        );
+        assert_eq!(
+            other_top_path, None,
+            "image_path exposed unattached top to other thread"
+        );
+
+        let (dep_base, top_base) = *bases.lock().unwrap();
+        assert_eq!(image_named(dep_name), None);
+        assert_eq!(image_named(top_name), None);
+        assert_eq!(image_path(dep_base), None);
+        assert_eq!(image_path(top_base), None);
+        assert!(late.mapped.lock().unwrap().is_empty());
+        assert_eq!(victory_loader::disable_thread_calls(dep_base), None);
+        assert_eq!(victory_loader::disable_thread_calls(top_base), None);
+        assert!(
+            !is_module_mapped(dep_base),
+            "dep must be unmapped after rollback"
+        );
+        assert!(
+            !is_module_mapped(top_base),
+            "top must be unmapped after rollback"
+        );
+    }
+
+    #[test]
+    fn late_dll_publishes_to_other_threads_only_after_attach_succeeds() {
+        let _serial = MODULE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use victory_hle::modules::kernel::GetModuleHandleW;
+        use victory_hle::runtime::image_named;
+
+        let title = TempDir::new("ok-title");
+        let cache = TempDir::new("ok-cache");
+        let dll_name = "late_ok_pub.dll";
+        write_unique_dll(title.path(), dll_name, b"late-ok-pub-1");
+        let late = late_dlls(title.path(), cache.path());
+
+        let entered = Arc::new(Barrier::new(2));
+        let checked = Arc::new(Barrier::new(2));
+        let published = Arc::new(Barrier::new(2));
+
+        let o_entered = entered.clone();
+        let o_checked = checked.clone();
+        let o_published = published.clone();
+        let o_late = late.clone();
+        let observer = std::thread::spawn(move || {
+            o_entered.wait();
+            let during_named = image_named(dll_name);
+            let during_handle = GetModuleHandleW(wide_nul(dll_name).as_ptr()) as usize;
+            o_checked.wait();
+            o_published.wait();
+            let after_named = image_named(dll_name);
+            let after_handle = GetModuleHandleW(wide_nul(dll_name).as_ptr()) as usize;
+            let after_load = o_late.load(dll_name, |_, _| {}).unwrap();
+            (
+                during_named,
+                during_handle,
+                after_named,
+                after_handle,
+                after_load,
+            )
+        });
+
+        let title_dir = title.path().to_owned();
+        let cache_dir = cache.path().to_owned();
+        let loaded_base = late
+            .load_with(
+                dll_name,
+                |wanted| victory_loader::load_title_dll(dll_name, &title_dir, &cache_dir, wanted),
+                |_, dll, resolver| {
+                    dll.bind_imports(resolver, late.policy)?;
+                    Ok(())
+                },
+                |_, dll| {
+                    // SAFETY: bound above.
+                    unsafe { dll.attach() }?;
+                    entered.wait();
+                    checked.wait();
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .expect("title DLL loaded");
+        published.wait();
+
+        let (during_named, during_handle, after_named, after_handle, after_load) =
+            observer.join().unwrap();
+        let mapped_count = late.mapped.lock().unwrap().len();
+        cleanup_loaded(&late, &[loaded_base]);
+
+        assert_eq!(
+            during_named, None,
+            "other thread saw DLL before attach finished"
+        );
+        assert_eq!(
+            during_handle, 0,
+            "GetModuleHandleW saw DLL before attach finished"
+        );
+        assert_eq!(after_named, Some(loaded_base));
+        assert_eq!(after_handle, loaded_base);
+        assert_eq!(after_load, Some(loaded_base));
+        assert_eq!(
+            mapped_count, 1,
+            "re-loading published DLL must not map a duplicate"
+        );
+        assert!(late.mapped.lock().unwrap().is_empty());
+        assert!(!is_module_mapped(loaded_base));
+    }
+
+    #[test]
+    fn late_dll_bind_failure_unloads_all_mapped_dlls_and_leaves_no_stale_paths() {
+        let _serial = MODULE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use victory_hle::runtime::{image_named, image_path};
+
+        let title = TempDir::new("bind-title");
+        let cache = TempDir::new("bind-cache");
+        let dep_name = "late_bind_dep.dll";
+        let top_name = "late_bind_top.dll";
+        write_unique_dll(title.path(), dep_name, b"late-bind-dep-1");
+        write_unique_dll(title.path(), top_name, b"late-bind-top-1");
+        let late = late_dlls(title.path(), cache.path());
+
+        let title_dir = title.path().to_owned();
+        let cache_dir = cache.path().to_owned();
+        let mut bases = (0usize, 0usize);
+        let outcome = late.load_with(
+            top_name,
+            |_| {
+                let dep = load_prepared(&title_dir, &cache_dir, dep_name);
+                let top = load_prepared(&title_dir, &cache_dir, top_name);
+                bases = (dep.base(), top.base());
+                Ok(vec![(dep_name.to_owned(), dep), (top_name.to_owned(), top)])
+            },
+            |name, dll, resolver| {
+                if name == top_name {
+                    anyhow::bail!("simulated bind failure on {name}");
+                }
+                dll.bind_imports(resolver, late.policy)?;
+                Ok(())
+            },
+            |_, _| panic!("attach must never run after bind failure"),
+        );
+
+        assert!(outcome.is_err(), "bind failure must return Err");
+        let (dep_base, top_base) = bases;
+        assert_eq!(
+            image_named(dep_name),
+            None,
+            "dep path leaked into IMAGE_PATHS after bind failure"
+        );
+        assert_eq!(image_named(top_name), None);
+        assert_eq!(image_path(dep_base), None);
+        assert_eq!(image_path(top_base), None);
+        assert!(late.mapped.lock().unwrap().is_empty());
+        assert_eq!(
+            victory_loader::disable_thread_calls(dep_base),
+            None,
+            "dep stayed in threads::IMAGES"
+        );
+        assert_eq!(
+            victory_loader::disable_thread_calls(top_base),
+            None,
+            "top stayed in threads::IMAGES"
+        );
+        assert!(
+            !is_module_mapped(dep_base),
+            "dep remained mapped after bind failure"
+        );
+        assert!(
+            !is_module_mapped(top_base),
+            "top remained mapped after bind failure"
+        );
+    }
+
+    #[test]
+    fn late_dll_reentrant_load_keeps_outer_hidden_and_inner_published_independently() {
+        let _serial = MODULE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use victory_hle::runtime::image_named;
+
+        let title = TempDir::new("reent-title");
+        let cache = TempDir::new("reent-cache");
+        let outer_name = "late_reent_outer.dll";
+        let inner_name = "late_reent_inner.dll";
+        write_unique_dll(title.path(), outer_name, b"late-reent-outer-1");
+        write_unique_dll(title.path(), inner_name, b"late-reent-inner-1");
+        let late = late_dlls(title.path(), cache.path());
+
+        let entered = Arc::new(Barrier::new(2));
+        let checked = Arc::new(Barrier::new(2));
+
+        let o_entered = entered.clone();
+        let o_checked = checked.clone();
+        let observer = std::thread::spawn(move || {
+            o_entered.wait();
+            let during = (image_named(outer_name), image_named(inner_name));
+            o_checked.wait();
+            during
+        });
+
+        let title_dir = title.path().to_owned();
+        let cache_dir = cache.path().to_owned();
+        let mut outer_base = 0usize;
+        let mut inner_base = 0usize;
+        let outcome = late.load_with(
+            outer_name,
+            |wanted| victory_loader::load_title_dll(outer_name, &title_dir, &cache_dir, wanted),
+            |_, dll, resolver| {
+                dll.bind_imports(resolver, late.policy)?;
+                Ok(())
+            },
+            |_, dll| {
+                // SAFETY: bound above.
+                unsafe { dll.attach() }?;
+                outer_base = dll.base();
+                // Re-entrant load of the attaching DLL itself returns the staged base.
+                assert_eq!(late.load(outer_name, |_, _| {}).unwrap(), Some(outer_base));
+                // Re-entrant load of an independent DLL attaches and publishes it.
+                inner_base = late
+                    .load(inner_name, |_, _| {})
+                    .unwrap()
+                    .expect("inner loaded");
+                assert_ne!(inner_base, outer_base);
+                entered.wait();
+                checked.wait();
+                anyhow::bail!("outer DllMain returned FALSE");
+            },
+        );
+
+        let (other_outer, other_inner) = observer.join().unwrap();
+        assert!(outcome.is_err());
+
+        let inner_still_visible = image_named(inner_name);
+        let outer_after = image_named(outer_name);
+        let mapped_bases: Vec<usize> = late
+            .mapped
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, d)| d.base())
+            .collect();
+        let outer_still_mapped = is_module_mapped(outer_base);
+        let inner_still_mapped = is_module_mapped(inner_base);
+        cleanup_loaded(&late, &[inner_base]);
+
+        assert_eq!(
+            other_outer, None,
+            "other thread saw outer while outer DllMain ran"
+        );
+        assert_eq!(
+            other_inner,
+            Some(inner_base),
+            "completed inner DLL should be published"
+        );
+        assert_eq!(outer_after, None, "failed outer DLL must be forgotten");
+        assert_eq!(
+            inner_still_visible,
+            Some(inner_base),
+            "inner DLL must stay published after outer rollback"
+        );
+        assert_eq!(mapped_bases, [inner_base]);
+        assert!(
+            !outer_still_mapped,
+            "outer DLL must be unmapped after rollback"
+        );
+        assert!(inner_still_mapped, "inner DLL must remain mapped");
+    }
 
     /// An executable the 1440p patch does not know is told what starts without it, the 4K
     /// picture or the Series S profile, and not "DLSS off", which does not help (#1300).

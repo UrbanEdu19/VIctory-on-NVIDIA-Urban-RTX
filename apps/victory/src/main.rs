@@ -7,6 +7,8 @@ mod census;
 mod inspect;
 #[cfg(windows)]
 mod play;
+#[cfg(windows)]
+mod preload_ui;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -511,6 +513,16 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     ShaderModel,
+    /// Print play mode's default switches, `NAME=VALUE` a line: what `scripts\play-nvidia.ps1`
+    /// starts the game with before its options, the F1 menu's choices and `-More` (#205).
+    #[cfg(windows)]
+    #[command(hide = true)]
+    PlayDefaults,
+    /// Print whether the card the game runs on runs DXR 1.1, as hardware ray tracing needs
+    /// (`play` asks it in a process of its own, as for the shader model).
+    #[cfg(windows)]
+    #[command(hide = true)]
+    HardwareRt,
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -591,7 +603,47 @@ enum Console {
     SeriesS,
 }
 
+/// The arguments with `play` put first where none or only options follow the
+/// program's name (not for a look at the help or the version), on Windows.
+fn with_play(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let first = args.get(1).map(|a| a.to_string_lossy().into_owned());
+    let to_play = match first.as_deref() {
+        None => true,
+        Some("-h" | "--help" | "-V" | "--version") => false,
+        Some(a) => a.starts_with('-'),
+    };
+    if to_play && cfg!(windows) {
+        args.insert(1.min(args.len()), "play".into());
+    }
+    args
+}
+
 fn main() -> Result<()> {
+    // Settings, saves and caches kept under the project's earlier name are found under this one.
+    // Not for a look at the help or the version (codeberg #171): those moved the old folder.
+    let only_looking = std::env::args().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
+    victory_core::renamed::carry_over_with(!only_looking);
+    // The folders picked in F1 (TOOLS), and the first start after a pick moves the old ones' files.
+    if !only_looking {
+        // SAFETY: no other thread is started yet.
+        for line in unsafe { victory_core::folders::apply() } {
+            println!("{line}");
+        }
+    }
+    // (After the carry-over, which wants the new folder absent, and after the F1 picks,
+    // which win.)
+    // %LOCALAPPDATA%\victory refused (os error 5): the settings, logs and caches go where this
+    // process can write instead.
+    #[cfg(windows)]
+    if !only_looking
+        // SAFETY: no other thread is started yet.
+        && let Some(low) = unsafe { victory_core::config::home_fallback() }
+    {
+        println!(
+            r"Victory: %LOCALAPPDATA%\victory cannot be written by this program (access denied), so its settings, logs and caches are kept in {} instead. Set VICTORY_HOME to choose another folder.",
+            low.display()
+        );
+    }
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
@@ -599,6 +651,8 @@ fn main() -> Result<()> {
     // Before anything else can take the address space it needs.
     #[cfg(windows)]
     victory_hle::reserve_upload_space();
+    #[cfg(windows)]
+    victory_hle::modules::xmem::reserve_title_spare();
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if std::env::var_os("VICTORY_AUDIO_CAPTURE").is_some() {
@@ -607,9 +661,23 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
-    // Started with nothing after its name (a double click): play.
+    // Started with nothing after its name (a double click): play. Started with
+    // options and no command (`victory.exe --set X=1` in a shortcut, #324):
+    // play's options. An error in what was given stays on screen in a console
+    // of its own (a shortcut's), which otherwise closed before it could be read.
     let bare = std::env::args_os().len() == 1;
-    let cli = if bare && cfg!(windows) { Cli::parse_from(["victory", "play"]) } else { Cli::parse() };
+    let cli = match Cli::try_parse_from(with_play(std::env::args_os().collect())) {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            #[cfg(windows)]
+            if e.use_stderr() && play::console_is_ours() {
+                println!("Press Enter to close.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            std::process::exit(e.exit_code());
+        }
+    };
     // Play puts its settings into the environment and names its log file
     // before anything else is set up.
     #[cfg(windows)]
@@ -617,17 +685,24 @@ fn main() -> Result<()> {
         // (Read before `prepare` clears the `VICTORY_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("VICTORY_CLEAR_SHADERS").is_some_and(|v| v == "1");
-        let done = play::prepare(options).and_then(|ready| {
+        let named_cache = victory_core::folders::cache_named();
+        let own_console = play::console_is_ours();
+        let done = play::one_at_a_time()
+            .and_then(|()| play::prepare(options))
+            .inspect_err(play::record_startup_error)
+            .and_then(|ready| {
+            // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
+            play::clear_stale_shaders(named_cache);
             // Not clearing is said and the start goes on: the game makes what it finds missing.
             if clear && let Err(e) = play::clear_shaders() {
                 println!("The shader cache was not cleared: {e:#}. Starting the game.");
             }
-            // `preload` is the one asked for by a start that already named it (`--preload`, the F1
-            // menu's restart, `scripts\play-foxhound.ps1`); `ready.preload` is the first start of
-            // this victory.exe, which `prepare` decides and marks. Setting `VICTORY_PRELOAD` for
-            // it there would not work: it is read above, before `prepare` runs.
-            if preload || ready.preload {
-                play::preload(&ready.exe);
+            // An explicit request also runs when the automatic preload already completed.
+            // (After the clearing above: a cache left without made pipelines is preloaded as well, #4176.)
+            let mark = play::preload_needed(&ready);
+            if preload || mark.is_some() {
+                // F1's PRELOAD SHADERS records a completed preload too: the next start does not ask again.
+                play::preload(&ready.exe, mark.as_deref().or(ready.preload_mark.as_deref()));
             }
             victory_core::logging::init("info");
             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
@@ -635,15 +710,29 @@ fn main() -> Result<()> {
             // Other mods, each in its own place: after MFG's slot, before the title runs.
             play::load_mods();
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
+            // Every question is asked and answered: the console goes out of the way.
+            play::minimise_console(own_console);
             run::run(&ready.exe, Unimplemented::Trap, false, true, console)
         });
         if let Err(e) = &done
             && bare
         {
             eprintln!("Error: {e:#}");
+            play::restore_console();
             play::hold_window();
         }
         return done;
+    }
+    // Their shader cache key and pipelines must be the ones a start uses,
+    // and standalone shaders/warm/preload clear stale translator artifacts and
+    // stamp `translator.txt` so the next `victory play` keeps what they built.
+    #[cfg(windows)]
+    if matches!(cli.command, Command::Shaders { .. } | Command::Warm { .. } | Command::Preload { .. }) {
+        let named_cache = victory_core::folders::cache_named();
+        play::apply_defaults();
+        if !matches!(cli.command, Command::Warm { these: Some(_), .. }) {
+            play::clear_stale_shaders(named_cache);
+        }
     }
     victory_core::logging::init("info");
     match cli.command {
@@ -710,7 +799,7 @@ fn main() -> Result<()> {
                 } else if recorded {
                     "every known pipeline (--all)"
                 } else {
-                    "every known pipeline (no earlier-run list found; --used skips the full warm-up)"
+                    "every known pipeline (no earlier run left a list of enough pipelines; --used skips the full warm-up)"
                 }
             );
             warm::run(jobs, None, false, used, None)?;
@@ -735,6 +824,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(windows)]
+        Command::PlayDefaults => {
+            play::print_defaults();
+            Ok(())
+        }
+        #[cfg(windows)]
         Command::ShaderModel => {
             // The card asked: the game's (`victory play` reads the last line, the model).
             if let Some(card) = victory_hle::streamline::adapter_name() {
@@ -750,6 +844,15 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(windows)]
+        Command::HardwareRt => {
+            match victory_hle::streamline::card_hardware_rt() {
+                Some(true) => println!("dxr 1.1"),
+                Some(false) => println!("no dxr 1.1"),
+                None => println!("no device"),
+            }
+            Ok(())
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -759,11 +862,11 @@ fn main() -> Result<()> {
             title_args,
         } => {
             victory_hle::runtime::set_title_args(title_args);
-            // MFG Unlocker named by the script launcher (`play-foxhound.ps1 -ForceMfg` sets
+            // MFG Unlocker named by the script launcher (`play-nvidia.ps1 -ForceMfg` sets
             // VICTORY_MFG_UNLOCKER_DLL), loaded as `play` loads it: before the device and Streamline.
             // MFG Unlocker when the F1 menu (or victory-settings.txt) turned it on: `victory play`
             // names the DLL itself in `VICTORY_MFG_UNLOCKER_DLL`, while this path — what
-            // scripts\play-foxhound.ps1 and the Steam program that runs it use — only ever set
+            // scripts\play-nvidia.ps1 and the Steam program that runs it use — only ever set
             // `VICTORY_MFG_UNLOCKER=1`, so the mod was on in the settings and never loaded in the
             // game. Only a start that runs the title loads it (`victory run` without `--execute`
             // binds the image and stops).
@@ -882,6 +985,22 @@ mod tests {
         &["translate", "synthetic-input", "--warm", "synthetic-hashes"],
         &["shaders", "synthetic-input"],
     ];
+
+    /// #324: options with no command are play's; a command or a look at the
+    /// help is left as it is.
+    #[cfg(windows)]
+    #[test]
+    fn options_alone_are_plays() {
+        let with = |a: &[&str]| -> Vec<String> {
+            super::with_play(a.iter().map(Into::into).collect()).iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(with(&["victory"]), ["victory", "play"]);
+        assert_eq!(with(&["victory", "--set", "VICTORY_X=1"]), ["victory", "play", "--set", "VICTORY_X=1"]);
+        assert_eq!(with(&["victory", "play", "--set", "VICTORY_X=1"]), ["victory", "play", "--set", "VICTORY_X=1"]);
+        assert_eq!(with(&["victory", "--help"]), ["victory", "--help"]);
+        assert_eq!(with(&["victory", "preload"]), ["victory", "preload"]);
+        assert!(Cli::try_parse_from(with(&["victory", "--set", "VICTORY_TEX_PARK_MAX_MB=3072"])).is_ok());
+    }
 
     fn parse_shader_jobs(args: &[&str], job_args: &[&str]) -> Result<Option<usize>, clap::Error> {
         let cli = Cli::try_parse_from(

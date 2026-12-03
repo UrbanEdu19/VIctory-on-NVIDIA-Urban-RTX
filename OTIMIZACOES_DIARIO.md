@@ -809,3 +809,28 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
 - **v27.10.1 — Otimizacoes Extras de CPU Sem Perda de Qualidade (`PLAY_NVIDIA.cmd`):**
   - Adicionado **`VICTORY_ASK_FIRST='1'`**: inicia a consulta de paginas (`GetWriteWatch`) em paralelo com o planejamento de `card_steps` na CPU.
   - Subido **`VICTORY_HELPER_PRIORITY='2'`** (maximo): prioriza as threads auxiliares do host para reduzir picos de frame time.
+
+---
+
+## v28.0 — Port Completo da Base Darner (`codefloe.com--trustno1--darner`) para VIctory (2026-12-03)
+
+- **Port completo de todas as crates (`crates/*`, `apps/victory`, `xtask`, `tests`, `Cargo.toml`/`Cargo.lock`):**
+  - Adicionado novo crate **`crates/victory-simd`** (kernels AVX2 *bit-exact* para `shadow::changed_runs` e DSP de audio FFT/convolucao).
+  - Ativado **`lto = "fat"`** e **`codegen-units = 1`** no perfil `[profile.release]` do `Cargo.toml` para otimizacao global entre crates.
+  - **Memoria Unificada / Coerencia RAM-VRAM:**
+    - `gpu_owned.rs` & `gpu_owned/lazy_back.rs` (`VICTORY_GPU_OWNED=1`, `VICTORY_LAZY_BACK=1`): coerencia sob demanda via `PAGE_NOACCESS` + fila `COPY` dedicada de 64 KiB.
+    - `inplace.rs` (`VICTORY_INPLACE_VIEW=1/2`): acesso direto pela GPU sobre *page-pool views* sem copia espelho.
+    - `ramtrim.rs` (`VICTORY_RAM_TRIM=soft`): devolucao gradual de paginas frias ao Windows (4 MB / max 2 ms por quadro) sem engasgos.
+    - `heap_twin.rs` + `cbv_align.rs` + `pagebuf` v3 (`VICTORY_HEAP_TWIN=1`, `VICTORY_CBV_ALIGN=1`, `VICTORY_PAGE_BUFFERS=3`): ativos por padrao via `play-defaults`.
+    - `stream_retire.rs`, `hotpages.rs`, `host/low_commit.rs`, `host/send/onepass.rs`, `backing.rs`, `cardledger.rs`, `pagemap.rs`.
+  - **Texturas & VRAM:**
+    - `resource/texres.rs`, `resource/demote.rs`, `resource/park.rs`, `resource/quality.rs`, `texture/claim.rs`, `texture/hoist.rs`.
+  - **CPU, Submissao & Frame Pacing:**
+    - `host/pace.rs` (`VICTORY_PRESENT_PACE`, ativo por padrao), `host/reserve.rs` (`VICTORY_RESIDENT_AHEAD`, ativo por padrao), `host/sweeper.rs` (`VICTORY_SWEEP_OFF_THREAD=1`), `host/watch_pipe.rs`, `host/split2.rs`, `host/smooth.rs`, `host/flicker.rs`, `darner-shader/lds_batch.rs`.
+  - **Visual, UI e Diagnostico:**
+    - `host/hdr.rs` (`VICTORY_HDR=1`), `sharpen.rs` (NIS/CAS ao vivo no menu F1), `host/overlay.rs` (painel F3 transparente), `prompts/playstation.rs`, `apps/victory/src/preload_ui.rs`, `stall.rs`, `sampler.rs`, `apps/victory/victory.ico`.
+- **Preservacoes e Correcoes no VIctory:**
+  - `crates/victory-hle/src/modules/gameinput.rs`: corrigido `id[..7].copy_from_slice(b"victory")` (em vez de `[..6]` que assumia `"darner"` de 6 bytes).
+  - `crates/victory-gpu/src/draw.rs`: preservado `VICTORY_IGNORE_PRESSURE`.
+  - `crates/victory-gpu/src/host/menu.rs` e `panel.rs`: preservada e expandida a traducao completa para **Portugues do Brasil** (incluindo novas opcoes de HDR, Nitidez, Qualidade de Textura, Transparencia, Predefinicoes/Paginas e novos avisos de Commit/RAM compartilhada no F2 com cores corretas em `advice_look`).
+  - `scripts/play-foxhound.ps1`, `scripts/preload-window.ps1` e `PLAY_NVIDIA.cmd`: integrados `play-defaults`, `-FgType fsr4`, `VICTORY_MENU_RT`, `VICTORY_RAM_TRIM='soft'`, `VICTORY_SWEEP_OFF_THREAD='1'` e `VICTORY_TEX_PASS_CLAIM='1'`, mantendo `VICTORY_LEAVE_OUT='731a39171b568298'` (rostos detalhados) e preservacao de `-More` no reinicio pelo F1.

@@ -37,6 +37,8 @@ pub mod speech;
 pub mod theme;
 pub mod storage;
 pub mod xasync;
+#[cfg(windows)]
+pub mod xboxbvh;
 pub mod xg;
 #[cfg(windows)]
 pub mod xaudio2;
@@ -87,5 +89,17 @@ pub(crate) fn all() -> Vec<HleModule> {
     all.push(xmem::module());
     #[cfg(windows)]
     all.push(xsystem::module());
+    // Hardware ray tracing (`VICTORY_HW_RT=1`): the title's `XboxBvhBuilder.dll` is ours.
+    #[cfg(windows)]
+    if victory_gpu::hwrt::requested() {
+        all.push(xboxbvh::module());
+    }
     all
+}
+
+/// `VICTORY_TRAINER=1` (off by default): a trainer runs inside the title (the Z-ROX mod menu).
+/// Its controller page is mapped (`gameinput::menu_share`), so its menu opens from the pad.
+pub(crate) fn trainer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TRAINER").is_some_and(|v| v == "1"))
 }

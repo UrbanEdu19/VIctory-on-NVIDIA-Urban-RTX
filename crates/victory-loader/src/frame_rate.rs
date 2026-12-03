@@ -12,9 +12,8 @@
 //! - +0x247ab10 sets the frame interval from it: the display's rate is 60,
 //!   or 120 if its mode list (the output's `GetDisplayModeList`) has a
 //!   120 Hz mode (+0x2481ca0); the divisor is `min(display / rate, 4)`, or
-//!   1 for a rate above the display's; the interval is a table at
-//!   +0x61ece60 (`[16667, 16667, 33333, 50000, 66667]` at 60 Hz, `[8333,
-//!   8333, 16667, 25000, 33333]` at 120 Hz) and goes to
+//!   1 for a rate above the display's; the interval is the display's
+//!   period times the divisor and goes to
 //!   `SetFrameIntervalX` (device +0x270), with `ScheduleFrameEventX`
 //!   (+0x278) after it. At 30 and 60 Hz: 33,333 us, the flat 33.3 ms of the
 //!   menus and videos.
@@ -48,7 +47,7 @@ pub fn asked_interval_ms() -> Option<f64> {
     let spec = std::env::var("VICTORY_FRAME_INTERVAL_MS").ok()?;
     let ms = parse_interval_ms(&spec);
     if ms.is_none() {
-        eprintln!("VIctory: VICTORY_FRAME_INTERVAL_MS={spec}: expected milliseconds from 0 (no wait) to 1000");
+        eprintln!("Victory: VICTORY_FRAME_INTERVAL_MS={spec}: expected milliseconds from 0 (no wait) to 1000");
     }
     ms
 }
@@ -60,7 +59,7 @@ pub fn asked_interval_us() -> Option<u64> {
     let spec = std::env::var("VICTORY_FRAME_INTERVAL_US").ok()?;
     let us = parse_interval_us(&spec);
     if us.is_none() {
-        eprintln!("VIctory: VICTORY_FRAME_INTERVAL_US={spec}: expected microseconds from 1000 to 1000000");
+        eprintln!("Victory: VICTORY_FRAME_INTERVAL_US={spec}: expected microseconds from 1000 to 1000000");
     }
     us
 }

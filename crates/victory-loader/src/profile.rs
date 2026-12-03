@@ -9,6 +9,9 @@
 //! `stack <thread> <phase> <count> <frame>;<frame>;...` (innermost first, as
 //! `module+rva`), where the phase is what the caller's function says of the
 //! frame at that moment.
+//!
+//! `VICTORY_PROFILE=1` is not a schedule and starts nothing here: it is the
+//! sampler of named threads with symbols and folded stacks (`sampler.rs`).
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -75,7 +78,7 @@ pub fn profile_on_schedule(phase: fn() -> u32) {
 
 fn profile((from, to, every, file): (Duration, Duration, Duration, String), start: Instant, phase: fn() -> u32) {
     std::thread::sleep(from.saturating_sub(start.elapsed()));
-    eprintln!("VIctory: the profile begins");
+    eprintln!("Victory: the profile begins");
     let mut threads: HashMap<u32, Thread> = HashMap::new();
     let mut chosen: Vec<u32> = Vec::new();
     let mut counts: HashMap<(u32, u32, Vec<u64>), u64> = HashMap::new();
@@ -104,9 +107,9 @@ fn profile((from, to, every, file): (Duration, Duration, Duration, String), star
     }
     choose(&mut threads, &mut chosen);
     if let Err(e) = write(&file, &threads, &counts, &phases, rounds) {
-        eprintln!("VIctory: the profile was not written: {e}");
+        eprintln!("Victory: the profile was not written: {e}");
     } else {
-        eprintln!("VIctory: the profile is in {file}");
+        eprintln!("Victory: the profile is in {file}");
     }
 }
 
