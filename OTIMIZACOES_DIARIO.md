@@ -834,3 +834,18 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - `crates/victory-gpu/src/draw.rs`: preservado `VICTORY_IGNORE_PRESSURE`.
   - `crates/victory-gpu/src/host/menu.rs` e `panel.rs`: preservada e expandida a traducao completa para **Portugues do Brasil** (incluindo novas opcoes de HDR, Nitidez, Qualidade de Textura, Transparencia, Predefinicoes/Paginas e novos avisos de Commit/RAM compartilhada no F2 com cores corretas em `advice_look`).
   - `scripts/play-foxhound.ps1`, `scripts/preload-window.ps1` e `PLAY_NVIDIA.cmd`: integrados `play-defaults`, `-FgType fsr4`, `VICTORY_MENU_RT`, `VICTORY_RAM_TRIM='soft'`, `VICTORY_SWEEP_OFF_THREAD='1'` e `VICTORY_TEX_PASS_CLAIM='1'`, mantendo `VICTORY_LEAVE_OUT='731a39171b568298'` (rostos detalhados) e preservacao de `-More` no reinicio pelo F1.
+
+
+---
+
+## v28.0.1 — Correcao dos Engasgos de 500–1018 ms na Movimentacao (`PLAY_NVIDIA.cmd`) (2026-12-03)
+
+- **Diagnostico (`victory-nvidia-20261203-211615.log`):**
+  - Picos severos na movimentacao (`791.7 ms`, `479.7 ms`, `1018.5 ms`, `861.7 ms`) causados por:
+    1. `VICTORY_CARD_CPU_FILE=1` mantendo **5.100 MB (5,1 GB)** de espelhos de CPU em arquivo temporario no disco (page-faults no SSD ao girar camera/andar).
+    2. `VICTORY_ALLOCATOR_TRIM_S=3` esvaziando working set a cada 3 segundos.
+    3. `VICTORY_PIPELINE_WORKERS=8` disputando CPU com `VICTORY_THIN` (`316 ms`/quadro).
+- **Ajustes Aplicados em `PLAY_NVIDIA.cmd`:**
+  - `VICTORY_CARD_CPU_FILE='0'` (remove os 5,1 GB de espelhos em arquivo temporario no disco).
+  - `VICTORY_ALLOCATOR_TRIM_S='15'` (reduz micro-travadas de limpeza de memoria de 3s para 15s).
+  - Limite maximo de `WORKERS` ajustado para `4` (em vez de `8`) para nao competir com a thread principal do jogo.
