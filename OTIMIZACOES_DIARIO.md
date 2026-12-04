@@ -849,3 +849,19 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - `VICTORY_CARD_CPU_FILE='0'` (remove os 5,1 GB de espelhos em arquivo temporario no disco).
   - `VICTORY_ALLOCATOR_TRIM_S='15'` (reduz micro-travadas de limpeza de memoria de 3s para 15s).
   - Limite maximo de `WORKERS` ajustado para `4` (em vez de `8`) para nao competir com a thread principal do jogo.
+
+
+---
+
+## v28.0.2 — Reducao de Eviccao de Texturas e Mais Alivio de CPU (`PLAY_NVIDIA.cmd`) (2026-12-04)
+
+- **Diagnostico (`victory-nvidia-20261203-223809.log`):**
+  - Picos de 500–1018 ms zerados apos a `v28.0.1` (`longest 78–105 ms`).
+  - Porem o log ainda mostrou:
+    1. **90.528 texturas evictadas** e **61.054 recriadas** (3.409 em < 2s) com `~2 GB` de VRAM ainda livre (`7.0 / 9.0 GB`).
+    2. `VICTORY_FAST_CORES=3` limitando threads auxiliares a 3 no Ryzen 7 5700X (8C/16T homogeneos).
+    3. `VICTORY_CARD_ALL=1` ativo por padrao, ignorando `CARD_BUFFERS_MIN_KB=512` e gerando ~40 ms/quadro de CPU em `copies` (20.9 ms) + `copying back` (19.7 ms) com 4.264 buffers.
+- **Ajustes Aplicados em `PLAY_NVIDIA.cmd`:**
+  - `ROOM` / `SLOT_EVICT` ajustados para `84% / 82%-75%` (FG), `85% / 83%-76%` (Quality) e `82% / 80%-72%` (Series X) para reduzir drasticamente o descarte/recriacao de texturas sem transbordar os 9 GB da RTX 3080.
+  - `VICTORY_FAST_CORES='6'` para aproveitar melhor os nucleos do Ryzen 7 5700X.
+  - `VICTORY_CARD_ALL='0'` para respeitar `VICTORY_CARD_BUFFERS_MIN_KB=512` e reduzir o custo de copias/readbacks na CPU.
