@@ -923,3 +923,20 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - Equilibrio de CPU para 8C/16T: `VICTORY_HELPER_PRIORITY='1'` (`ABOVE_NORMAL`), `VICTORY_FAST_CORES='1'`, `VICTORY_THIN_THREADS='6'`, `VICTORY_UNDER_THREADS='4'`, `VICTORY_LAND_THREADS='3'` (deixando nucleos livres para o jogo e `ASYNC_SUBMIT`/`SUBMIT_SPLIT`).
   - `VICTORY_SEND_MOST_MB='512'` (protege contra estouro de RAM sem fragmentar quadros pesados).
   - Removidas chaves de console/resolucao/preset de `victory-settings.txt` para respeitar os Modos 1, 2 e 3 do `PLAY_NVIDIA.cmd`.
+
+---
+
+## v28.1.2 — Restauracao da Fluidez de Ontem + PoolSmall + Visual Limpo Sem Shimmer (`PLAY_NVIDIA.cmd`) (2026-12-05)
+
+- **Comparacao Direta (`victory-nvidia-20261204-194426.log` [v28.0.3 ontem] vs `victory-nvidia-20261205-172651.log` [v28.1.1 hoje], ambos Series S):**
+  - **Ontem (`194426`):** Active FPS **Med=13.3 / Avg=14.2 / P90=18.6 / Max=23.8**, `frame_times` em gameplay ativo **Med=79.6–84.2 ms / P95=89.2–95.4 ms / 0–1 frames > 100 ms**, `GPU ~68–70% busy` (`25.2–26.6 ms` ociosa).
+  - **Hoje (`172651`):** Active FPS **Med=10.9 / Avg=11.1 / P90=13.8 / Max=13.8**, `frame_times` **Med=81.9–84.1 ms / P95=113.3–148.7 ms / 2–3 frames > 100 ms/s**, `GPU ~57–62% busy` (`32.6–39.5 ms` ociosa esperando CPU), `sweeper` **99.3 ms media / 165.3 ms em gameplay (max 671 ms)** em `the pressure trims`.
+  - **Por que caiu em relacao a ontem:**
+    1. Reduzir `THIN/UNDER/LAND` para `6/4/3` + `HELPER_PRIORITY=1` + `FAST_CORES=1` enfraqueceu a submissao (`ASYNC_SUBMIT`) e a traducao paralela, deixando a GPU mais ociosa (`33–39 ms` vs `25–26 ms` ontem).
+    2. `VICTORY_REFLEX='on'` junto com FSR 3 FG ativo (`113 presents on`) executava `slReflexSleep` todo frame na thread principal (`12 sleeps`), prendendo o frame pacing sob gargalo de CPU (`sim-to-GPU 55–73 ms`).
+    3. `VICTORY_SEND_MOST_MB='512'` dobrava rajadas de upload frente ao padrao (`256 MB`) em um momento de pouca RAM livre (`291 MB free`).
+  - **Beneficio mantido do `v28.1`:** `VICTORY_POOL_SMALL='auto'` derrubou VRAM para **5.511 MB** (contra **8.483–8.603 MB** ontem) e commit de **27.8 -> 19.8 GB** com **0 evictions**.
+- **Ajustes Aplicados (`PLAY_NVIDIA.cmd`):**
+  - **Fluidez / CPU restaurada ao ponto ideal de ontem:** `VICTORY_THIN_THREADS='8'`, `VICTORY_UNDER_THREADS='6'`, `VICTORY_LAND_THREADS='4'`, `VICTORY_HELPER_PRIORITY='2'`, `VICTORY_FAST_CORES='3'`.
+  - **Pacing solto sem travas:** `VICTORY_REFLEX='off'` (elimina `slReflexSleep` na thread do jogo mantendo o low-latency do driver para FSR 3 FG), removido `VICTORY_SEND_MOST_MB='512'` (volta ao padrao `256 MB` mais suave na RAM), mantidos `PLACED_REUSE='0'`, `PAGE_PACK='0'`, `FAST_GUARD='1'`, `LICM_CBUF='1'`, `POOL_SMALL='auto'`.
+  - **Visual mais limpo sem shimmer:** `VICTORY_MIP_BIAS='auto-soft'` (`log2(render/display)`, evita cintilacao em movimento) + `VICTORY_SHARPEN='0.40'` (`cas`) + `NO_DOF='1'`, `NO_VIGNETTE='1'`, `NO_AIM_VIGNETTE='1'`, `NO_LENS_FLARE='1'`.
