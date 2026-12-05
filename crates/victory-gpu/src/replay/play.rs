@@ -37,11 +37,11 @@ mod upcopies;
 
 /// The name of the argument clamp's pipeline, by which its passes are
 /// recognised.
-pub const CLAMP: &str = "victory: argument clamp";
+pub const CLAMP: &str = "darner: argument clamp";
 /// The name of the pipeline that compares and hashes card buffers.
-pub const COMPARE: &str = "victory: card compare";
+pub const COMPARE: &str = "darner: card compare";
 /// The name of the batched card compare/hash pipeline.
-pub const COMPARE_BATCH: &str = "victory: card compare batch";
+pub const COMPARE_BATCH: &str = "darner: card compare batch";
 
 /// An upload buffer contents come back through.
 const STAGING: u64 = 256 << 20;

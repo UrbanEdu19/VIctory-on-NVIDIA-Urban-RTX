@@ -36,6 +36,16 @@ pub(crate) const MAX_FRAMES: usize = 40;
 static SAVE: std::sync::OnceLock<Vec<(usize, usize, std::path::PathBuf)>> =
     std::sync::OnceLock::new();
 
+/// A line the crash report adds after the stack, from a part of the program the loader
+/// does not know (the pipelines being made: a driver's compiler that faults while making
+/// one is named only by its offset otherwise).
+static NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// Sets [`NOTE`]'s source, once.
+pub fn note_at_crash(note: fn() -> String) {
+    let _ = NOTE.set(note);
+}
+
 /// Debugging aid: on a reported crash, also write each `[address, address
 /// + len)` (readable title memory, e.g. an engine table) to its file.
 #[cfg(feature = "diagnostics")]
@@ -54,7 +64,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
         std::panic::set_hook(Box::new(move |info| {
             print(info);
             append_to_log(&format!(
-                "Victory: panic on thread {:?}: {info}\n{}",
+                "VIctory: panic on thread {:?}: {info}\n{}",
                 std::thread::current().name().unwrap_or("?"),
                 title_output()
             ));
@@ -88,11 +98,42 @@ fn append_record(file: &std::path::Path, text: &str) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
     // Formatting directly into the file can append fragments separately.
     // Use one append, with no lock to acquire from an exception handler.
+    // Under Wine, records that two threads append at the same time can
+    // interleave. There the file is locked for the write. The wait is
+    // bounded, and the record is written anyway if the lock never comes.
+    if on_wine() {
+        lock_briefly(&file);
+    }
     if file.write(record.as_bytes())? == record.len() {
         Ok(())
     } else {
         // Retrying a short write could put another report between its pieces.
         Err(Error::new(ErrorKind::WriteZero, "incomplete crash record append"))
+    }
+}
+
+/// Whether this runs under Wine (its ntdll exports `wine_get_version`).
+fn on_wine() -> bool {
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain lookups in ntdll, which is always loaded.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    })
+}
+
+/// Takes the file's lock, trying for a bounded time: a thread that faulted
+/// while holding it lets it go when its handle closes. The lock goes with the
+/// handle.
+fn lock_briefly(file: &std::fs::File) {
+    for _ in 0..10_000 {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::yield_now(),
+            _ => return,
+        }
     }
 }
 
@@ -605,6 +646,21 @@ fn instruction_bytes(at: usize) -> Option<String> {
     Some(hex.join(" "))
 }
 
+/// The 32 bytes before `at` and the 16 from it, as hex with `|` at `at`; each part read on its
+/// own, so a page that cannot be read leaves out only its part (`??`). `None` if neither reads.
+fn code_around(at: usize) -> Option<String> {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut before = [0u8; 32];
+    let mut after = [0u8; 16];
+    let b = at.checked_sub(before.len()).is_some_and(|s| read_memory(s as u64, &mut before));
+    let a = read_memory(at as u64, &mut after);
+    if !a && !b {
+        return None;
+    }
+    let part = |ok: bool, bytes: &[u8]| if ok { hex(bytes) } else { "??".into() };
+    Some(format!("{} | {}", part(b, &before), part(a, &after)))
+}
+
 /// `buf.len()` bytes of this process from `at`, through the kernel, which
 /// refuses a page that cannot be read instead of faulting: whether all of
 /// them were read.
@@ -704,7 +760,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push('\n');
     };
     line(format!(
-        "Victory: {what} {:#010x} at {}{detail}",
+        "VIctory: {what} {:#010x} at {}{detail}",
         code as u32,
         locate(at)
     ));
@@ -730,8 +786,16 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    // The code as it is in memory around the fault, to hold against the file's bytes at that
+    // offset: a code byte that differs (a bad cached image, RAM or disk) shows here alone.
+    if let Some(code) = code_around(at) {
+        line(format!("  code in memory around the fault: {code}"));
+    }
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
+    }
+    if let Some(note) = NOTE.get().map(|f| f()).filter(|n| !n.is_empty()) {
+        line(format!("  at the crash: {note}"));
     }
     if to_file {
         let said = title_output();
@@ -1713,6 +1777,17 @@ mod tests {
             emulate_as(EXCEPTION_ACCESS_VIOLATION, &clzero, 0, &mut xmm),
             None
         );
+    }
+
+    #[test]
+    fn code_around_shows_both_sides_of_the_fault() {
+        let code: Vec<u8> = (0u8..64).collect();
+        let at = code.as_ptr() as usize + 32;
+        let text = code_around(at).unwrap();
+        let (before, after) = text.split_once(" | ").unwrap();
+        assert!(before.starts_with("00 01 02") && before.ends_with("1f"), "{text}");
+        assert!(after.starts_with("20 21") && after.ends_with("2f"), "{text}");
+        assert_eq!(code_around(0), None);
     }
 
     #[test]

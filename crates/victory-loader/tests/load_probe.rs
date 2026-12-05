@@ -63,7 +63,7 @@ impl ImportResolver for TestResolver {
                 Some(fake_xgameruntime_initialize as *const () as usize)
             }
             ("kernel32.dll", "GetTickCount") => Some(fake_get_tick_count as *const () as usize),
-            ("victory-probe-delayed.dll", "VictoryProbeDelayed") => {
+            ("victory-probe-delayed.dll", "VIctoryProbeDelayed") => {
                 Some(fake_delayed as *const () as usize)
             }
             _ => None,
@@ -96,8 +96,25 @@ fn host(dll: &str, name: &str) -> Option<usize> {
     }
 }
 
+/// Whether this runs under Wine (its ntdll exports `wine_get_version`).
+fn on_wine() -> bool {
+    // SAFETY: plain lookups in ntdll, which is always loaded.
+    unsafe {
+        let ntdll = windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(
+            c"ntdll.dll".as_ptr().cast(),
+        );
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    }
+}
+
 #[test]
 fn loads_binds_and_calls_probe() {
+    // Under Wine the cargo this test starts is the Linux one, which neither
+    // reads Windows paths nor builds a Windows DLL by default.
+    if on_wine() {
+        eprintln!("skipping: the probe DLL cannot be built from inside Wine");
+        return;
+    }
     let dll = build_probe();
     let original = std::fs::read(&dll).unwrap();
     let prepared = prepare(&original).unwrap();
@@ -158,7 +175,7 @@ fn loads_binds_and_calls_probe() {
     assert_eq!(report.hle, 3);
     assert!(report.host > 0);
     assert_eq!(report.missing.len(), 1);
-    assert_eq!(report.missing[0].symbol, "VictoryProbeNotImplemented");
+    assert_eq!(report.missing[0].symbol, "VIctoryProbeNotImplemented");
 
     let call = |name: &str| -> usize { image.export(name).unwrap_or_else(|| panic!("{name}")) };
     // SAFETY: the exports have the signatures declared in the fixture and

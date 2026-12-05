@@ -58,7 +58,7 @@ const TARGET: &str = "VICTORY_AUDIO_CAPTURE_OF";
 pub fn start() {
     if tracing::enabled!(tracing::Level::DEBUG) {
         let _ = std::thread::Builder::new()
-            .name("victory timing probe".into())
+            .name("darner timing probe".into())
             .spawn(|| {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
@@ -107,7 +107,7 @@ fn tone() {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("victory tone".into())
+        .name("darner tone".into())
         .spawn(|| match play_tone() {
             Ok(()) => {}
             Err(e) => tracing::warn!("tone not played: {e}"),

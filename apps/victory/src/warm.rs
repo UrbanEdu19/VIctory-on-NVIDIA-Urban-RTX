@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+mod schedule;
+mod stderr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -228,6 +231,16 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         })
         .collect();
     candidates.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    if schedule::on() {
+        // `VICTORY_PRELOAD_SCHEDULE=1`: within the early ones and within the rest, the pipelines
+        // an earlier pass found slow go first, the longest first.
+        let text = std::fs::read_to_string(dir.join("slow-pipelines.txt")).unwrap_or_default();
+        let ms = schedule::recorded_ms(&text);
+        let split = candidates.partition_point(|&n| early.contains(keys[n].as_str()));
+        let (head, tail) = candidates.split_at_mut(split);
+        let (a, b) = (schedule::slow_first(head, |&n| ms.get(keys[n].as_str()).copied()), schedule::slow_first(tail, |&n| ms.get(keys[n].as_str()).copied()));
+        println!("VICTORY_PRELOAD_SCHEDULE: {a} early and {b} other pipelines of known time go first, longest first");
+    }
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     let naming = Instant::now();
@@ -261,12 +274,20 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let mut todo = all;
     for round in 1..=ROUNDS {
         let chunks: Vec<&[usize]> = todo.chunks(AT_ONCE).collect();
-        let next = AtomicUsize::new(0);
+        let (next, slots) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let answered = Mutex::new(HashSet::<usize>::new());
+        let threads = jobs.min(chunks.len());
         std::thread::scope(|s| {
-            for _ in 0..jobs.min(chunks.len()) {
+            for _ in 0..threads {
                 s.spawn(|| {
-                    'chunks: while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let slot = slots.fetch_add(1, Ordering::Relaxed);
+                    // Parked here while paused or over the preload's limit (off unless
+                    // VICTORY_PRELOAD_CONTROLS=1): no chunk is taken and no child started, so
+                    // the silent-child watchdog has nothing to time.
+                    'chunks: while let Some(&chunk) = {
+                        crate::preload_gate::wait_turn(slot, threads);
+                        chunks.get(next.fetch_add(1, Ordering::Relaxed))
+                    } {
                         let mut rest = chunk;
                         let mut failed_starts = 0;
                         while !rest.is_empty() {
@@ -385,7 +406,7 @@ fn library_folder(pipelines: &Path, shared_dir: Option<std::ffi::OsString>) -> P
 
 /// `VICTORY_WARM_SHARED=1`: `warm --used` stores what it makes in the host pipeline library
 /// (`host-pipelines.bin`) and marks it done without the program's path (default: off).
-fn shared_on() -> bool {
+pub(crate) fn shared_on() -> bool {
     std::env::var_os("VICTORY_WARM_SHARED").is_some_and(|v| v == "1")
 }
 
@@ -403,6 +424,40 @@ fn mark_fingerprint(base: &str, program: &str, card: &str, shared: bool) -> Stri
     }
     h.update(card.as_bytes());
     h.finalize().to_hex()[..16].to_owned()
+}
+
+/// Whether the progress line for `n` finished is due: the first one, then after two
+/// seconds or a hundredth of `total` (at least one) since the last line printed, whichever
+/// comes first. The preload's window reads these lines; every 250 or 500 pipelines left it
+/// with no sign of life through the slow ones.
+fn progress_due(n: usize, last_n: usize, total: usize, since_last: Duration) -> bool {
+    n > last_n && (last_n == 0 || since_last >= Duration::from_secs(2) || n - last_n >= (total / 100).max(1))
+}
+
+/// Decides, across the library workers, when the next `N of M in the library` line is printed.
+struct Throttle {
+    began: Instant,
+    total: usize,
+    /// The count and the time (ms since `began`) of the last line.
+    last: Mutex<(usize, u64)>,
+}
+
+impl Throttle {
+    fn new(began: Instant, total: usize) -> Self {
+        Self { began, total, last: Mutex::new((0, 0)) }
+    }
+
+    /// Prints the line for `n` if it is due.
+    fn line(&self, n: usize) {
+        let now = self.began.elapsed();
+        let mut last = lock(&self.last);
+        let since = now.saturating_sub(Duration::from_millis(last.1));
+        if progress_due(n, last.0, self.total, since) {
+            *last = (n, now.as_millis() as u64);
+            drop(last);
+            println!("{n} of {} in the library, {:.0} s", self.total, now.as_secs_f64());
+        }
+    }
 }
 
 /// Makes the host pipelines of `made` (the workers' driver cache has them) in this process,
@@ -428,6 +483,7 @@ fn fill_library(
         .unwrap_or(THREADS)
         .clamp(1, 16);
     let (count, stored) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let throttle = Throttle::new(began, made.len());
     let pending = Mutex::new(Vec::<usize>::new());
     let flush = || {
         // Taken before the save: everything in the list was stored before it was put there.
@@ -442,7 +498,7 @@ fn fill_library(
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
             let these: Vec<usize> = made.iter().copied().skip(t).step_by(threads).collect();
-            let (count, stored, pending, flush) = (&count, &stored, &pending, &flush);
+            let (count, stored, pending, flush, throttle) = (&count, &stored, &pending, &flush, &throttle);
             spawn_library_worker(s, t, move || {
                 let mut last = None;
                 known::make(dir, &these, |n, came| match came {
@@ -453,9 +509,7 @@ fn fill_library(
                             lock(pending).push(n);
                         }
                         let c = count.fetch_add(1, Ordering::Relaxed) + 1;
-                        if c.is_multiple_of(250) {
-                            println!("{c} of {} in the library, {:.0} s", made.len(), began.elapsed().as_secs_f64());
-                        }
+                        throttle.line(c);
                         if c.is_multiple_of(SAVE_EVERY) {
                             flush();
                         }
@@ -501,6 +555,43 @@ fn spawn_library_worker<'scope, 'env>(
     Ok(())
 }
 
+/// `VICTORY_PRELOAD_SAVE_EVERY=<seconds>` (default: off, saved once at the end): `into_library`
+/// also saves the host pipeline library every that many seconds while it works, so a pass
+/// stopped by Play now, Quit or a crash keeps what it made and the next start loads those
+/// pipelines instead of making them again. Seconds, not a pipeline count: a save writes the
+/// whole file (1 to 2 GB once warm) however few pipelines were added, so a time bounds the
+/// writing, where a count would write the same file more often through the quick pipelines.
+/// Anything that is not a whole number of seconds, and 0, is off; less than 30 is 30.
+pub(crate) fn save_every_from(value: Option<&str>) -> Option<Duration> {
+    const LEAST_S: u64 = 30;
+    let s: u64 = value?.trim().parse().ok()?;
+    (s > 0).then(|| Duration::from_secs(s.max(LEAST_S)))
+}
+
+/// Counts a library worker out when its thread ends, however it ends.
+struct WorkerGone<'a>(&'a AtomicUsize);
+
+impl Drop for WorkerGone<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Calls `save` every `every` while any worker is alive (`alive` > 0). The workers go on
+/// adding while it writes (the library's own lock holds their stores for the seconds it
+/// takes), and what a save leaves out the final one at the end takes.
+fn save_in_chunks(alive: &AtomicUsize, every: Duration, mut save: impl FnMut()) {
+    let tick = Duration::from_millis(500).min(every);
+    let mut last = Instant::now();
+    while alive.load(Ordering::Acquire) > 0 {
+        std::thread::sleep(tick);
+        if alive.load(Ordering::Acquire) > 0 && last.elapsed() >= every {
+            save();
+            last = Instant::now();
+        }
+    }
+}
+
 /// `victory preload`'s last step: the pipelines a run makes while it loads
 /// (the early list) and those that take a second or more, made again in this
 /// process and stored in the host pipeline library the runs load at their
@@ -519,6 +610,7 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     // driver or card was tried again there.
     let bad = bad_keys(&bad, &fingerprint().0);
     let early: HashSet<&str> = early.lines().collect();
+    let slow_text = slow.as_str();
     let slow: HashSet<&str> = slow.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).collect();
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
@@ -527,27 +619,58 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    // `VICTORY_PRELOAD_SCHEDULE=1`: the longest recorded first, and chunks handed out as threads
+    // free up, in place of the stripes below.
+    let queue = schedule::on().then(|| {
+        let ms = schedule::recorded_ms(slow_text);
+        let known = schedule::slow_first(&mut all, |&n| ms.get(keys[n].as_str()).copied());
+        println!("VICTORY_PRELOAD_SCHEDULE: {known} pipelines of known time first, longest first; chunks handed out as threads free up");
+        schedule::Queue::new(schedule::chunks(all.len(), known, schedule::SLOW_CHUNK, schedule::REST_CHUNK))
+    });
     let threads = library_workers(jobs, all.len());
     println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
+    println!("opening the pipeline library");
     let began = Instant::now();
+    let throttle = Throttle::new(began, all.len());
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (alive, save_every) = (AtomicUsize::new(0), save_every_from(std::env::var("VICTORY_PRELOAD_SAVE_EVERY").ok().as_deref()));
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
-            let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir) = (&count, &made, all.len(), &dir);
+            let these: Vec<usize> = if queue.is_some() { Vec::new() } else { all.iter().copied().skip(t).step_by(threads).collect() };
+            let (count, made, dir, alive, throttle, queue, all) = (&count, &made, &dir, &alive, &throttle, &queue, &all);
+            alive.fetch_add(1, Ordering::AcqRel);
             spawn_library_worker(s, t, move || {
-                known::make(dir, &these, |_, came| {
-                    let Some((_, there)) = came else { return };
+                let _gone = WorkerGone(alive);
+                let each = |_: usize, came: Option<(f64, bool)>| {
+                    let Some((_, there)) = came else {
+                        // Before the next pipeline (VICTORY_PRELOAD_CONTROLS=1 only).
+                        crate::preload_gate::wait_turn(t, threads);
+                        return;
+                    };
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
                     let n = count.fetch_add(1, Ordering::Relaxed) + 1;
-                    if n.is_multiple_of(500) {
-                        println!("{n} of {total} in the library, {:.0} s", began.elapsed().as_secs_f64());
+                    throttle.line(n);
+                };
+                match queue {
+                    Some(queue) => {
+                        while let Some(range) = queue.take() {
+                            known::make(dir, &all[range], &each);
+                        }
                     }
-                });
+                    None => known::make(dir, &these, each),
+                }
             })?;
+        }
+        if let Some(every) = save_every {
+            let alive = &alive;
+            std::thread::Builder::new()
+                .name("victory-pipelines-save".into())
+                .spawn_scoped(s, move || save_in_chunks(alive, every, known::keep_library))
+                .context("spawning the library saver")?;
         }
         Ok(())
     })?;
+    println!("saving the pipeline library");
     known::keep_preloaded_library().context("saving the preloaded host pipeline library")?;
     println!(
         "{} of {} in the pipeline library in {:.0} s",
@@ -578,25 +701,60 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Has a process make `these`; how many it made, how it ended if not well,
 /// and the one it had begun and not made (none: it ended between them, or
 /// before it began any).
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>, Option<usize>) {
+fn child(these: &[usize], each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>, Option<usize>) {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
-    let spawned = std::env::current_exe().and_then(|exe| {
-        use std::os::windows::process::CommandExt;
-        const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(IDLE_PRIORITY_CLASS)
-            .spawn()
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return (0, Some(format!("not started: {e}")), None),
+    };
+    use std::os::windows::process::CommandExt;
+    const IDLE_PRIORITY_CLASS: u32 = 0x40;
+    let mut command = Command::new(exe);
+    command.args(["warm", "--these", &list.join(",")]).creation_flags(IDLE_PRIORITY_CLASS);
+    // Opt in for a local diagnostic. Child output may contain personal paths;
+    // review and redact the one-line diagnostic before sharing it.
+    let capture = std::env::var_os("VICTORY_WARM_CAPTURE_STDERR").is_some_and(|v| v == "1");
+    run_child(command, these.len(), capture, LONGEST, each, |pid, why, mut tail| {
+        let bytes = tail.bytes.make_contiguous();
+        let text = String::from_utf8_lossy(bytes);
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "warm child {pid} ({why}): stderr {}/{} bytes (incomplete={}): {text:?}",
+            bytes.len(), tail.total, tail.incomplete
+        );
+    })
+}
+
+fn run_child(
+    mut command: Command,
+    count: usize,
+    capture_enabled: bool,
+    longest: Duration,
+    mut each: impl FnMut(usize, f64, bool),
+    diagnostic: impl FnOnce(u32, &str, stderr::Tail),
+) -> (usize, Option<String>, Option<usize>) {
+    let capture = capture_enabled.then(stderr::Capture::start).and_then(|result| match result {
+        Ok((capture, write)) => {
+            command.stderr(Stdio::from(write));
+            Some(capture)
+        }
+        Err(e) => {
+            let _ = writeln!(std::io::stderr().lock(), "warm child stderr capture unavailable: {e}");
+            None
+        }
     });
-    // (A process that could not be started made none: it is a failed start, tried again,
-    // not a chunk taken as made.)
+    if capture.is_none() {
+        command.stderr(Stdio::null());
+    }
+    let mut capture = capture;
+    let spawned = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    // Release the parent's copy of the writer before waiting for any output.
+    drop(command);
     let mut process = match spawned {
         Ok(process) => process,
         Err(e) => return (0, Some(format!("not started: {e}")), None),
     };
+    let pid = process.id();
     let Some(out) = process.stdout.take() else {
         let _ = process.kill();
         return (0, Some("no output from the process".into()), None);
@@ -608,7 +766,7 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     let mut at = None;
     std::thread::scope(|s| {
         let watchdog = s.spawn(|| {
-            if watchdog_hung(&heard, &over, Duration::from_millis(500), LONGEST) {
+            if watchdog_hung(&heard, &over, Duration::from_millis(500), longest) {
                 hung.store(true, Ordering::Relaxed);
                 let _ = lock(&process).kill();
             }
@@ -632,15 +790,18 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
         watchdog.thread().unpark();
     });
     let status = lock(&process).wait();
-    let well = status.as_ref().is_ok_and(|s| s.success());
-    if well {
-        return (these.len(), None, None);
+    let tail = capture.as_mut().and_then(stderr::Capture::finish);
+    if status.as_ref().is_ok_and(|s| s.success()) {
+        return (count, None, None);
     }
     let why = if hung.load(Ordering::Relaxed) {
-        format!("hung for {} s", LONGEST.as_secs())
+        format!("hung for {} s", longest.as_secs())
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
+    if let Some(tail) = tail {
+        diagnostic(pid, &why, tail);
+    }
     (made, Some(why), at)
 }
 
@@ -667,7 +828,135 @@ fn make(dir: &Path, these: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn a_progress_line_is_due_by_time_or_by_a_hundredth_whichever_comes_first() {
+        use super::progress_due as due;
+        let (quick, slow) = (Duration::from_millis(100), Duration::from_secs(2));
+        // the first one at once
+        assert!(due(1, 0, 5000, Duration::ZERO));
+        // nothing new: nothing to say
+        assert!(!due(10, 10, 5000, slow));
+        // 5000 pipelines: a hundredth is 50
+        assert!(!due(59, 10, 5000, quick));
+        assert!(due(60, 10, 5000, quick));
+        // or two seconds, even for one pipeline
+        assert!(!due(11, 10, 5000, Duration::from_millis(1999)));
+        assert!(due(11, 10, 5000, slow));
+        // a short list: every pipeline
+        assert!(due(4, 3, 40, Duration::ZERO));
+    }
+
+    #[test]
+    fn save_every_is_off_unless_seconds() {
+        use super::save_every_from as f;
+        assert_eq!(f(None), None);
+        assert_eq!(f(Some("")), None);
+        assert_eq!(f(Some("0")), None);
+        assert_eq!(f(Some("soon")), None);
+        assert_eq!(f(Some("-5")), None);
+        assert_eq!(f(Some(" 120 ")), Some(Duration::from_secs(120)));
+        assert_eq!(f(Some("5")), Some(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn chunk_saver_saves_while_workers_live_and_stops_after() {
+        let alive = AtomicUsize::new(1);
+        let saves = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| super::save_in_chunks(&alive, Duration::from_millis(20), || {
+                saves.fetch_add(1, Ordering::Relaxed);
+            }));
+            std::thread::sleep(Duration::from_millis(300));
+            alive.store(0, Ordering::Release);
+        });
+        assert!(saves.load(Ordering::Relaxed) >= 2);
+        let none = AtomicUsize::new(0);
+        super::save_in_chunks(&none, Duration::from_millis(1), || panic!("no workers, no save"));
+    }
+
     use super::*;
+    use std::thread;
+
+    #[test]
+    fn warm_stderr_fixture() {
+        let Some(mode) = std::env::var_os("VICTORY_TEST_WARM_STDERR_FIXTURE") else { return };
+        let mode = mode.to_str().unwrap();
+        // Serial libtest leaves its status line open, so start each "at" record on a new line.
+        if matches!(mode, "flood" | "success") {
+            let mut out = std::io::stderr().lock();
+            out.write_all(&[b'x'; 96 * 1024]).unwrap();
+            out.write_all(b"diagnostic\xff\x1b\n").unwrap();
+            out.flush().unwrap();
+            println!("\nat 42");
+            println!("made 42 0.25 0");
+            std::io::stdout().flush().unwrap();
+        } else if mode == "active" {
+            println!("\nat 42");
+            std::io::stdout().flush().unwrap();
+        } else if mode == "watchdog" {
+            thread::sleep(Duration::from_secs(12));
+        }
+        std::process::exit(if mode == "success" { 0 } else { 7 });
+    }
+
+    fn fixture(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "warm::tests::warm_stderr_fixture", "--nocapture"])
+            .env("VICTORY_TEST_WARM_STDERR_FIXTURE", mode);
+        command
+    }
+
+    #[test]
+    fn drains_large_stderr_without_changing_stdout_protocol() {
+        let mut diagnostic = None;
+        let mut completed = Vec::new();
+        let result = run_child(
+            fixture("flood"), 2, true, Duration::from_secs(8),
+            |n, _, there| completed.push((n, there)),
+            |_, _, tail| diagnostic = Some(tail),
+        );
+        assert_eq!(completed, [(42, false)]);
+        assert_eq!(result.0, 1);
+        assert!(result.1.is_some());
+        assert_eq!(result.2, None);
+        let mut tail = diagnostic.unwrap();
+        assert_eq!(tail.bytes.len(), 8192);
+        assert_eq!(tail.total, 96 * 1024 + b"diagnostic\xff\x1b\n".len() as u64);
+        assert!(tail.bytes.make_contiguous().ends_with(b"diagnostic\xff\x1b\n"));
+        let escaped = format!("{:?}", String::from_utf8_lossy(tail.bytes.make_contiguous()));
+        assert!(!escaped.contains(['\x1b', '\n']));
+    }
+
+    #[test]
+    fn stderr_capture_preserves_exit_classification() {
+        let longest = Duration::from_secs(8);
+        let disabled = run_child(fixture("early"), 1, false, longest, |_, _, _| {}, |_, _, _| panic!());
+        let enabled = run_child(fixture("early"), 1, true, longest, |_, _, _| {}, |_, _, _| {});
+        assert_eq!(enabled, disabled);
+        assert_eq!(after(&[42], enabled.1.is_some(), enabled.2), After::Again);
+
+        let active = run_child(fixture("active"), 1, true, longest, |_, _, _| {}, |_, _, _| {});
+        assert_eq!(after(&[42], active.1.is_some(), active.2), After::Blame(0));
+        let success = run_child(fixture("success"), 1, true, longest, |_, _, _| {}, |_, _, _| panic!());
+        assert_eq!(success, (1, None, None));
+
+        let failed = run_child(
+            Command::new("victory-test-missing-warm-child-b17b89.exe"), 1, true, longest,
+            |_, _, _| {}, |_, _, _| panic!(),
+        );
+        assert!(failed.1.unwrap().starts_with("not started: "));
+    }
+
+    #[test]
+    fn watchdog_still_cancels_silent_child_with_capture_enabled() {
+        let result = run_child(fixture("watchdog"), 1, true, Duration::from_secs(2), |_, _, _| {}, |_, _, _| {});
+        assert_eq!(result, (0, Some("hung for 2 s".into()), None));
+    }
+
 
     /// A pipeline that ended a process stays out under the fingerprint it did
     /// so under, and is tried again under another; lines without one stay out

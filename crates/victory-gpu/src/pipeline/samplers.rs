@@ -11,7 +11,7 @@
 //! - 120 pipelines made by `victory warm --these` from a folder never used
 //!   before: 13.6 s the first time, 0.6 s again in the same order, 2.5 s in
 //!   the reverse order (compiled again), 0.6 s in the reverse order again.
-//! - The title started to its menu from a folder whose pipelines `victory
+//! - The title started to its menu from a folder whose pipelines `darner
 //!   warm` had all made: 15 pipelines a second with 12 processors busy for
 //!   13 s, on the first start and on every later one; the opening then ran
 //!   at 3 to 9 frames a second for 30 s with up to 900 draws dropped

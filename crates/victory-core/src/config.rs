@@ -2,7 +2,7 @@
 //!
 //! Resolution order for each value: environment variable, then the config
 //! file (`VICTORY_CONFIG`, else `./victory.toml`), then the default.
-//! See `victory.example.toml` at the repository root.
+//! See `darner.example.toml` at the repository root.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -98,19 +98,24 @@ impl Config {
         env: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self> {
         let env_path = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        // An empty path in the file means unset, as it does in the environment:
+        // the empty path is not "the default" but the process's working
+        // directory, so `cache_dir = ''` wrote the cache into whatever folder
+        // darner was started from instead of under `%LOCALAPPDATA%\darner`.
+        let file_path = |p: Option<PathBuf>| p.filter(|p| !p.as_os_str().is_empty());
         let test_titles = match env("VICTORY_TEST_TITLES") {
             Some(v) if !v.is_empty() => std::env::split_paths(&v)
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect(),
-            _ => file.test_titles,
+            _ => file.test_titles.into_iter().filter(|p| !p.as_os_str().is_empty()).collect(),
         };
         let cache_dir = env_path("VICTORY_CACHE_DIR")
-            .or(file.cache_dir)
-            .map_or_else(|| default_dir("cache"), Ok)?;
+            .or_else(|| file_path(file.cache_dir))
+            .map_or_else(|| default_dir("cache", &env), Ok)?;
         let data_dir = env_path("VICTORY_DATA_DIR")
-            .or(file.data_dir)
-            .map_or_else(|| default_dir("data"), Ok)?;
-        let directory = file.physical_pages_dir.filter(|p| !p.as_os_str().is_empty());
+            .or_else(|| file_path(file.data_dir))
+            .map_or_else(|| default_dir("data", &env), Ok)?;
+        let directory = file_path(file.physical_pages_dir);
         let physical_pages_dir = match env("VICTORY_FILE_BACKED_PAGES").filter(|v| !v.is_empty()) {
             Some(v) if v == "1" => Some(directory.unwrap_or_else(|| cache_dir.join("physical-pages"))),
             Some(_) => None,
@@ -125,7 +130,7 @@ impl Config {
             );
         }
         Ok(Config {
-            game_dir: env_path("VICTORY_GAME_DIR").or(file.game_dir),
+            game_dir: env_path("VICTORY_GAME_DIR").or_else(|| file_path(file.game_dir)),
             physical_pages_dir,
             cache_dir,
             data_dir,
@@ -138,7 +143,7 @@ impl Config {
     pub fn require_game_dir(&self) -> Result<&Path> {
         self.game_dir.as_deref().context(
             "no game directory configured: set VICTORY_GAME_DIR or [paths].game_dir in \
-             victory.toml (see victory.example.toml)",
+             victory.toml (see darner.example.toml)",
         )
     }
 
@@ -160,6 +165,16 @@ impl Config {
     /// Returns `<data>/<sub>`, creating it, after checking the asset policy.
     pub fn data_subdir(&self, sub: &str) -> Result<PathBuf> {
         subdir(&self.data_dir, sub)
+    }
+
+    /// Every path this configuration resolves, for policy validation (`victory config`).
+    pub fn configured_paths(&self) -> impl Iterator<Item = &Path> {
+        self.game_dir
+            .iter()
+            .chain(&self.physical_pages_dir)
+            .chain(&self.test_titles)
+            .map(PathBuf::as_path)
+            .chain([self.cache_dir.as_path(), self.data_dir.as_path()])
     }
 }
 
@@ -183,9 +198,13 @@ fn checked_dir(dir: PathBuf) -> Result<PathBuf> {
 
 /// The folder for everything of ours (settings, logs, caches, saves,
 /// downloads) when `VICTORY_HOME` names one: for a full C: drive, e.g.
-/// `setx VICTORY_HOME D:\victory`. Else `%LOCALAPPDATA%\victory`.
+/// `setx VICTORY_HOME D:\darner`. Else `%LOCALAPPDATA%\darner`.
 pub fn home_override() -> Option<PathBuf> {
-    std::env::var_os("VICTORY_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    home_override_from(|k| std::env::var_os(k))
+}
+
+fn home_override_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    env("VICTORY_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Whether `dir` can be made (or is there) and written in.
@@ -199,10 +218,10 @@ fn writable(dir: &std::path::Path) -> bool {
     ok
 }
 
-/// With no `VICTORY_HOME`: when `%LOCALAPPDATA%\victory` cannot be made or written in
+/// With no `VICTORY_HOME`: when `%LOCALAPPDATA%\darner` cannot be made or written in
 /// (os error 5 on a PC where Explorer makes it: a process at low integrity, started from a
 /// sandbox or some download managers, or a deny entry on the folder), `VICTORY_HOME` is set
-/// to `%USERPROFILE%\AppData\LocalLow\victory`, which such a process can write. Returns
+/// to `%USERPROFILE%\AppData\LocalLow\darner`, which such a process can write. Returns
 /// the folder taken, to say. Call before any other thread starts (it sets the environment).
 ///
 /// # Safety
@@ -227,16 +246,20 @@ pub unsafe fn home_fallback() -> Option<PathBuf> {
     Some(low)
 }
 
-/// `%LOCALAPPDATA%/victory/<name>` (elsewhere the XDG or home cache), or
+/// `%LOCALAPPDATA%/darner/<name>` (elsewhere the XDG or home cache), or
 /// `VICTORY_HOME/<name>`.
-fn default_dir(name: &str) -> Result<PathBuf> {
-    if let Some(home) = home_override() {
+fn default_dir(
+    name: &str,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf> {
+    if let Some(home) = home_override_from(&env) {
         return Ok(home.join(name));
     }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+    let non_empty = |k| env(k).filter(|v| !v.is_empty());
+    let base = non_empty("LOCALAPPDATA")
+        .or_else(|| non_empty("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| non_empty("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .context("cannot determine a user directory; set VICTORY_CACHE_DIR and VICTORY_DATA_DIR")?;
     Ok(base.join("victory").join(name))
 }
@@ -335,13 +358,49 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_path_in_the_file_means_unset() {
+        // The defaults are the user's directories. Answer for them through the
+        // injected environment, so that this test holds whether `default_dir`
+        // reads the process's environment (as it does today) or the injected
+        // one (as #315 makes it): with the latter, an env that answers nothing
+        // cannot resolve a user directory at all, and this test would fail for
+        // a reason that has nothing to do with the empty path it is about.
+        let user_dirs = |k: &str| match k {
+            "LOCALAPPDATA" => Some(std::ffi::OsString::from("appdata")),
+            "XDG_CACHE_HOME" => Some(std::ffi::OsString::from("xdg-cache")),
+            "HOME" => Some(std::ffi::OsString::from("home")),
+            _ => None,
+        };
+        let resolve = |text: &str| {
+            let file: FileConfig = toml::from_str(text).unwrap();
+            Config::resolve(file.paths, None, user_dirs).unwrap()
+        };
+        let default = resolve("");
+        // `cache_dir = ''` used to be the empty path, and `Path::new("").join`
+        // put every cache file in the process's working directory.
+        let empty = resolve(
+            "[paths]\ncache_dir = ''\ndata_dir = ''\ngame_dir = ''\n\
+             physical_pages_dir = ''\ntest_titles = ['']",
+        );
+        assert_eq!(empty.cache_dir, default.cache_dir);
+        assert_eq!(empty.data_dir, default.data_dir);
+        assert_eq!(empty.game_dir, None);
+        assert_eq!(empty.physical_pages_dir, None);
+        assert!(empty.test_titles.is_empty());
+        // A path that is not empty still wins over the default.
+        let set = resolve("[paths]\ncache_dir = 'my-cache'\ndata_dir = 'my-data'");
+        assert_eq!(set.cache_dir, Path::new("my-cache"));
+        assert_eq!(set.data_dir, Path::new("my-data"));
+    }
+
+    #[test]
     fn page_files_are_opt_in_and_respect_the_override() {
         let resolve = |text: &str, switch: Option<&str>| {
             let file: FileConfig = toml::from_str(text).unwrap();
-            Config::resolve(file.paths, None, |key| {
-                (key == "VICTORY_FILE_BACKED_PAGES")
-                    .then(|| switch.map(OsString::from))
-                    .flatten()
+            Config::resolve(file.paths, None, |key| match key {
+                "VICTORY_FILE_BACKED_PAGES" => switch.map(OsString::from),
+                "VICTORY_HOME" => Some(OsString::from("home")),
+                _ => None,
             })
             .unwrap()
             .physical_pages_dir
@@ -387,7 +446,11 @@ mod tests {
             cache_dir: Some("cache-from-file".into()),
             ..Default::default()
         };
-        let env = |k: &str| (k == "VICTORY_GAME_DIR").then(|| OsString::from("from-env"));
+        let env = |k: &str| match k {
+            "VICTORY_GAME_DIR" => Some(OsString::from("from-env")),
+            "VICTORY_HOME" => Some(OsString::from("home")),
+            _ => None,
+        };
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-env"));
         assert_eq!(cfg.cache_dir, PathBuf::from("cache-from-file"));
@@ -399,7 +462,11 @@ mod tests {
             game_dir: Some("from-file".into()),
             ..Default::default()
         };
-        let env = |k: &str| (k == "VICTORY_GAME_DIR").then(OsString::new);
+        let env = |k: &str| match k {
+            "VICTORY_GAME_DIR" => Some(OsString::new()),
+            "VICTORY_HOME" => Some(OsString::from("home")),
+            _ => None,
+        };
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-file"));
     }
@@ -410,7 +477,11 @@ mod tests {
             test_titles: vec!["from-file".into()],
             ..Default::default()
         };
-        let env = |k: &str| (k == "VICTORY_TEST_TITLES").then(OsString::new);
+        let env = |k: &str| match k {
+            "VICTORY_TEST_TITLES" => Some(OsString::new()),
+            "VICTORY_HOME" => Some(OsString::from("home")),
+            _ => None,
+        };
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.test_titles, vec![PathBuf::from("from-file")]);
     }
@@ -419,11 +490,106 @@ mod tests {
     fn test_titles_env_splits_paths() {
         let value = std::env::join_paths(["first", "second"]).unwrap();
         let file = FilePaths::default();
-        let env = |k: &str| (k == "VICTORY_TEST_TITLES").then(|| value.clone());
+        let env = |k: &str| match k {
+            "VICTORY_TEST_TITLES" => Some(value.clone()),
+            "VICTORY_HOME" => Some(OsString::from("home")),
+            _ => None,
+        };
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(
             cfg.test_titles,
             vec![PathBuf::from("first"), PathBuf::from("second")]
+        );
+    }
+
+    #[test]
+    fn victory_home_sets_default_cache_and_data_below_file_and_dir_overrides() {
+        let base_only = Config::resolve(FilePaths::default(), None, |k| match k {
+            "LOCALAPPDATA" => Some(OsString::from("appdata")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(base_only.cache_dir, Path::new("appdata/victory/cache"));
+        assert_eq!(base_only.data_dir, Path::new("appdata/victory/data"));
+
+        let with_home = Config::resolve(FilePaths::default(), None, |k| match k {
+            "VICTORY_HOME" => Some(OsString::from("d-home")),
+            "LOCALAPPDATA" => Some(OsString::from("appdata")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(with_home.cache_dir, Path::new("d-home/cache"));
+        assert_eq!(with_home.data_dir, Path::new("d-home/data"));
+
+        let file_wins = Config::resolve(
+            FilePaths {
+                cache_dir: Some("toml-cache".into()),
+                data_dir: Some("toml-data".into()),
+                ..Default::default()
+            },
+            None,
+            |k| (k == "VICTORY_HOME").then(|| OsString::from("d-home")),
+        )
+        .unwrap();
+        assert_eq!(file_wins.cache_dir, Path::new("toml-cache"));
+        assert_eq!(file_wins.data_dir, Path::new("toml-data"));
+
+        let env_wins = Config::resolve(
+            FilePaths {
+                cache_dir: Some("toml-cache".into()),
+                data_dir: Some("toml-data".into()),
+                ..Default::default()
+            },
+            None,
+            |k| match k {
+                "VICTORY_HOME" => Some(OsString::from("d-home")),
+                "VICTORY_CACHE_DIR" => Some(OsString::from("env-cache")),
+                "VICTORY_DATA_DIR" => Some(OsString::from("env-data")),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert_eq!(env_wins.cache_dir, Path::new("env-cache"));
+        assert_eq!(env_wins.data_dir, Path::new("env-data"));
+    }
+
+    #[test]
+    fn empty_home_and_system_base_vars_fall_through() {
+        let cfg = Config::resolve(FilePaths::default(), None, |k| match k {
+            "VICTORY_HOME" | "LOCALAPPDATA" | "XDG_CACHE_HOME" => Some(OsString::new()),
+            "HOME" => Some(OsString::from("/tmp/user")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(cfg.cache_dir, Path::new("/tmp/user/.cache/victory/cache"));
+        assert_eq!(cfg.data_dir, Path::new("/tmp/user/.cache/victory/data"));
+
+        let err = Config::resolve(FilePaths::default(), None, |_| Some(OsString::new()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("VICTORY_CACHE_DIR"), "{err}");
+    }
+
+    #[test]
+    fn configured_paths_include_page_files_when_set() {
+        let cfg = Config {
+            game_dir: Some("game".into()),
+            physical_pages_dir: Some("pages".into()),
+            cache_dir: "cache".into(),
+            data_dir: "data".into(),
+            test_titles: vec!["t1".into()],
+            source: None,
+        };
+        let all: Vec<&Path> = cfg.configured_paths().collect();
+        assert_eq!(
+            all,
+            vec![
+                Path::new("game"),
+                Path::new("pages"),
+                Path::new("t1"),
+                Path::new("cache"),
+                Path::new("data"),
+            ]
         );
     }
 

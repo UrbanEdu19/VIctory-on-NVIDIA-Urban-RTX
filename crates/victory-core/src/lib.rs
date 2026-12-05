@@ -1,4 +1,4 @@
-//! Shared plumbing for every Victory crate and tool.
+//! Shared plumbing for every VIctory crate and tool.
 //!
 //! * [`config`]: where the user's files live (never inside the repository).
 //! * [`policy`]: the runtime half of rule #1, refusing to write
@@ -6,8 +6,11 @@
 //! * [`logging`]: one tracing setup for all binaries.
 //! * [`pad`]: the keys of the keyboard's stand-in gamepad.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod config;
 pub mod folders;
+pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;

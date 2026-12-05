@@ -363,7 +363,7 @@ fn build_ctrl7_meta(ctrl: u16) -> Ctrl7Meta {
 }
 
 impl Tables {
-    /// The tables Victory ships with.
+    /// The tables VIctory ships with.
     pub fn builtin() -> Result<Tables, Error> {
         Tables::parse(include_bytes!("bcpack-tables.bin"))
     }

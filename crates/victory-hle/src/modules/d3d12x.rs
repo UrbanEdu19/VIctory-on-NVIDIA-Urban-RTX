@@ -136,7 +136,7 @@ static DATA_IDS: [(&str, Iid); 31] = [
 #[cfg(windows)]
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-    victory_loader::log_crash(&format!("Victory: host GPU failure: {what}"));
+    victory_loader::log_crash(&format!("VIctory: host GPU failure: {what}"));
     // The log's last lines (this failure, the removal reason, the
     // device-removed data) are still queued for the log's thread, which ends
     // with the process: written first.
@@ -186,6 +186,51 @@ pub fn shader_translator_id() -> Option<String> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// The key the stored translations are made under, as hex (see
+/// `victory_gpu::shader_cache::build_key`); `None` without a host.
+pub fn shader_build_key() -> Option<String> {
+    #[cfg(windows)]
+    {
+        Some(victory_gpu::shader_cache::build_key())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Waits for the shader cache's prune, if one runs (see `victory_gpu::shader_cache`).
+pub fn shader_wait_for_prune() {
+    #[cfg(windows)]
+    victory_gpu::shader_cache::wait_for_prune();
+}
+
+/// The shader cache's generation, which a prune that removed entries changes; `None`
+/// without a cache (see `victory_gpu::shader_cache::cache_generation`).
+pub fn shader_cache_generation() -> Option<String> {
+    #[cfg(windows)]
+    {
+        victory_gpu::shader_cache::cache_generation()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Translations since the start that were not kept in the cache (see
+/// `victory_gpu::shader_cache::unstored`).
+pub fn shader_cache_unstored() -> u64 {
+    #[cfg(windows)]
+    {
+        victory_gpu::shader_cache::unstored()
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 
@@ -313,7 +358,7 @@ mod tests {
             assert_ne!(export.address, 0, "{}", export.name);
             assert_eq!(bound(export.name), Some(export.address), "{}", export.name);
         }
-        assert_eq!(bound("VictoryNoSuchExport"), None);
+        assert_eq!(bound("VIctoryNoSuchExport"), None);
     }
 
     #[test]

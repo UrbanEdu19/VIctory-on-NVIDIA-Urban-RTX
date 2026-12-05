@@ -378,7 +378,7 @@ fn folder() -> Option<PathBuf> {
         return None;
     };
     if in_source_tree(&dir) {
-        tracing::warn!(dir = %dir.display(), "flicker: refusing to keep the game's frames inside the Victory source tree (docs/asset-policy.md)");
+        tracing::warn!(dir = %dir.display(), "flicker: refusing to keep the game's frames inside the VIctory source tree (docs/asset-policy.md)");
         return None;
     }
     match std::fs::create_dir_all(&dir) {

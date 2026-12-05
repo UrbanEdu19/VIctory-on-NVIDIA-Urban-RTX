@@ -865,3 +865,47 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
   - `ROOM` / `SLOT_EVICT` ajustados para `84% / 82%-75%` (FG), `85% / 83%-76%` (Quality) e `82% / 80%-72%` (Series X) para reduzir drasticamente o descarte/recriacao de texturas sem transbordar os 9 GB da RTX 3080.
   - `VICTORY_FAST_CORES='6'` para aproveitar melhor os nucleos do Ryzen 7 5700X.
   - `VICTORY_CARD_ALL='0'` para respeitar `VICTORY_CARD_BUFFERS_MIN_KB=512` e reduzir o custo de copias/readbacks na CPU.
+
+---
+
+## v28.0.3 — Correcao da Regressao da v28.0.2 + Ganho Real de GPU e Fluidez na Movimentacao (2026-12-04)
+
+- **Diagnostico (`victory-nvidia-20261204-173852.log` vs `223809` e `214105`):**
+  1. **Regressao critica de `VICTORY_CARD_ALL='0'` (`v28.0.2`):** Ao expulsar buffers `< 512 KiB` da VRAM, o host passou a fazer **77.4 MB/quadro de snapshots** (`13.9 ms`), **85.8 MB/quadro** de checagem de escrita na CPU, `heap buffers` saltou de **0.9 ms** (`223809`) para **45.8 ms/quadro**, `preparing` foi de **49.0 ms** para **117.6–124.2 ms**, `copying back` de **19.7 ms** para **47.1–49.1 ms**, e o tempo de GPU (`cardmeter`) saltou de **49.3 ms** para **116.9 ms/quadro** (~85% ocupado lendo buffers via PCIe). Resultado: mediana despencou de **73.4 ms (~13.7 fps)** / **51.4 ms (~19.4 fps em `214105`)** para **144.3–149.7 ms (~6.7 fps)**.
+  2. **Regressao de `VICTORY_FAST_CORES='6'`:** A traducao `VICTORY_THIN` caiu para ~`10.5–11.9 us/chamada` (`728–854 ms` totais nas threads) contra `5.3 us/chamada` na `v28.0.1` (`VICTORY_FAST_CORES='3'`).
+  3. **Atraso artificial na resposta da movimentacao (`VICTORY_PRESENT_PACE`):** Nos logs `223809` e `173852` (sem Frame Gen), `host::pace` segurou **98–100% dos quadros (`65/66` em `223809` e `53/53` em `173852`) por `43.3–54.8 ms` extras em media** antes de exibir na tela, deixando camera e movimentacao pesadas/lentas.
+  4. **Sobrecarga de GPU em shaders de textura (`VICTORY_SAMPLED_MARKS='1'`):** Injetava leitura + branch + atomics em 839 de 1.231 shaders por quadro (medicao oficial em Ampere RTX 3090 em `apps/victory/src/play.rs` mostra ganho de **~10.7 ms/quadro** `62.8 -> 52.1 ms` com imagem identica ao desligar).
+  5. **Conflitos silenciosos salvos no `victory-settings.txt` (F1):** `VICTORY_MENU_FRAMEGEN=0`, `VICTORY_MENU_FG_TYPE=auto`, `VICTORY_MENU_DLSS=performance`, `VICTORY_DLSS_PRESET=m`, `VICTORY_AMBIENT_AIR=` (vazio) e `VICTORY_FULLSCREEN=` (vazio) estavam sobrescrevendo silenciosamente as opcoes do `PLAY_NVIDIA.cmd` (desligando o FSR 3 FG do Modo 1 e removendo `FULLSCREEN=1` que garantia DirectFlip em `214105`).
+- **Melhorias Criativas Aplicadas (`PLAY_NVIDIA.cmd` + limpeza de `victory-settings.txt`):**
+  - **Reversao das regressoes:** `VICTORY_CARD_ALL='1'` (mantem buffers na VRAM com `GPU_OWNED=1` e `VICTORY_CARD_BUFFERS_MIN_KB='64'`) e `VICTORY_FAST_CORES='3'`.
+  - **Preservada a folga visual de VRAM da `v28.0.2`:** Mantidos `ROOM 84% / 85% / 82%` e `SLOT_EVICT` equilibrados (`82/75`, `83/76`, `80/72`) para reter texturas de alta resolucao sem expulsao precoce.
+  - **Ganho direto de GPU sem perda visual:** `VICTORY_SAMPLED_MARKS='0'` e `VICTORY_SAMPLED_EVICT='0'` (remove overhead atomico por textura em 839 shaders e elimina pisca-pisca de vegetacao, mantendo `SLOT_EVICT='1'`).
+  - **Movimentacao e resposta imediata:** `VICTORY_PRESENT_PACE='0'` (elimina os ~43–55 ms de fila artificial de apresentacao), `VICTORY_FULLSCREEN='1'` (tela cheia sem bordas / DirectFlip), `VICTORY_GPU_OWNED='1'`, `VICTORY_SUBMIT_SPLIT='2'` e `VICTORY_SUBMIT_PIPE='1'` explicitos no launcher.
+  - **Streaming suave de texturas ao girar a camera:** `VICTORY_TEXSPK_PASS_MS='8'`, `VICTORY_TEXTURE_STAGE_MS='24'`, `VICTORY_TEXTURE_CATCHUP='1'` e `VICTORY_LEVELS_ON_DEMAND='0'` (fatias de 8 ms no lugar de travadas de 32 ms, conforme `play.rs` / `play-foxhound.ps1`).
+  - **Threads calibradas para Ryzen 7 5700X (8C/16T):** `VICTORY_THIN_THREADS='8'`, `VICTORY_UNDER_THREADS='6'`, `VICTORY_LAND_THREADS='4'` (escala para `10 / 8 / 6` com `>= 24` threads), evitando disputar CPU com a thread do jogo nos picos de 70k chamadas.
+  - **Nitidez sem artefatos (CAS):** `VICTORY_SHARPENER='cas'` + `VICTORY_SHARPEN='0.35'` (realca bordas e folhagens pos-DLSS com custo minimo, ajustavel ao vivo pelo F1).
+  - **Limpeza do `victory-settings.txt`:** Removidas chaves conflitantes (`VICTORY_MENU_FRAMEGEN`, `VICTORY_MENU_FG_TYPE`, `VICTORY_MENU_DLSS`, `VICTORY_MENU_RES`, `VICTORY_MENU_CONSOLE`, `VICTORY_DLSS_PRESET`, `VICTORY_FULLSCREEN=`, `VICTORY_AMBIENT_AIR=`) preservando preferencias de GPU/HDR/HUD/ambiente/`GPU_OWNED`/`SUBMIT_SPLIT`.
+
+---
+
+## v28.1 — Port Completo Darner (2026-12-05) + Reflex + MipBias + PoolSmall + SendMost + PostFX (2026-12-05)
+
+- **Validacao dos Logs da `v28.0.3` (`194426` e `224423`):**
+  - `victory-nvidia-20261204-194426.log` (~3h, Series S): **0 warnings/errors**, mediana **13.4 fps** base (media **14.2**, P90 **18.6**, max **23.8**).
+  - `victory-nvidia-20261204-224423.log` (~50 min, Series X 1080->1440): **0 warnings/errors**, apenas **5 texturas evictadas (6 MB)**, mediana **13.4 fps** base (max **20.8**).
+  - **Gargalo remanescente identificado (`02:18:00` / `02:18:08` em `224423`):** pico de `1395.3 ms` (`0.7 fps`) causado por **`committed 27344 MB`** em PC de **16 GB RAM** + **`7030 MB` em memoria compartilhada** + VRAM em `8470 / 9173 MB` (~92%), gerando `sweeper: 361.4 ms` (`121.3 ms` em `pressure trims`) e paginacao no Windows.
+- **Port Completo do Codigo-Fonte `darner` (05/12/2026) para o `VIctory`:**
+  - Portados todos os modulos novos e atualizados em `crates/*`, `apps/victory/*`, `locales/` (`i18n.rs`), `scripts/pgo.ps1` e `[profile.fast]` no `Cargo.toml`, preservando `VICTORY_IGNORE_PRESSURE` em `draw.rs`, `b"victory"` (`id[..7]`) em `gameinput.rs`, `victory.example.toml` e as traducao/configs do launcher.
+  - Novos recursos integrados ao binario `victory.exe`:
+    - **NVIDIA Reflex (`VICTORY_REFLEX=on|boost`):** `slReflexSleep` + `slReflexSetOptions` + marcadores PCL via Streamline (`streamline.rs`), mantendo a fila da GPU zerada e reduzindo atraso de resposta na movimentacao/camera.
+    - **`VICTORY_SEND_MOST_MB=256` (`host/send.rs`):** limita picos de upload de mundo (antes 1.2–2.2 GB de uma vez) em um unico buffer reutilizado de 256 MB, evitando estouro de 16 GB de RAM e pagefile.
+    - **`VICTORY_POOL_SMALL=auto` (`pool.rs` + `play-foxhound.ps1`):** usa paginas de 4 KiB para texturas pequenas em placas NVIDIA (economia de ~2.4 GB de VRAM, mantendo mais texturas ao dirigir e reduzindo `pressure trims`).
+    - **`VICTORY_MIP_BIAS=auto` (`mip_bias.rs`):** aplica `log2(render/display) - 1.0` nos samplers de textura com DLSS ativo, aumentando a nitidez de texturas sem perda de FPS.
+    - **`VICTORY_LICM_CBUF=1` (`opt.rs`):** move leituras de constant buffers para fora de loops nos shaders traduzidos (**-2.8 ms de GPU/frame** medidos no upstream).
+    - **`VICTORY_FAST_GUARD=1` (`watch.rs`), `VICTORY_PLACED_REUSE=1` (`host/place.rs`), `VICTORY_PAGE_PACK=1` (`pagebuf.rs`), `VICTORY_MASKED_EARLY=1` (`pipeline/make.rs`), `VICTORY_TAKE_BLOCKS=1` (`shadow.rs`), `VICTORY_ASYNC_PRELUDES=1` (`host.rs`), `VICTORY_TEXTURE_SUPERSEDED` e `VICTORY_FRAMEGEN_LIVE_ROOM` (`resource.rs`), `VICTORY_LONG_FRAMES` (`host/gaps/long_frame.rs`).**
+    - **PostFX / VI-Patch (`postfx.rs` + `vi_patch.rs` + `compose.rs`):** `VICTORY_NO_DOF=1`, `VICTORY_NO_VIGNETTE=1`, `VICTORY_NO_AIM_VIGNETTE=1`, `VICTORY_NO_LENS_FLARE=1`, `VICTORY_EXPOSURE`, removendo borrado/vinhetas e poupando GPU.
+    - **`victory nv-profile` (`apps/victory/src/nvprofile.rs`):** utilitario integrado para aplicar `0x001ABC0F` (1 GB / 2 GB de shader heap no driver NVIDIA, ideia tambem usada no `cnf-larp`).
+    - **Haptics/Triggers PS5 (`haptics.rs`, `ps5_trigger.rs`, `vehicle_notch.rs`) e `scripts/pgo.ps1`** para futura compilacao PGO.
+- **Atualizacao do `PLAY_NVIDIA.cmd` (`v28.1`):**
+  - Ativados nos 3 modos: `VICTORY_REFLEX='on'`, `VICTORY_MIP_BIAS='auto'`, `VICTORY_POOL_SMALL='auto'`, `VICTORY_SEND_MOST_MB='256'`, `VICTORY_FAST_GUARD='1'`, `VICTORY_PLACED_REUSE='1'`, `VICTORY_PAGE_PACK='1'`, `VICTORY_LICM_CBUF='1'`, `VICTORY_NO_DOF='1'`, `VICTORY_NO_VIGNETTE='1'`, `VICTORY_NO_AIM_VIGNETTE='1'`, `VICTORY_NO_LENS_FLARE='1'`.
+  - Atualizado `scripts/play-foxhound.ps1`: `VICTORY_POOL_SMALL = 'auto'`.

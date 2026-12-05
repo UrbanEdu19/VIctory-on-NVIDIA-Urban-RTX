@@ -1,6 +1,6 @@
 //! Shared SIMD kernels, each beside the scalar code it must agree with.
 //!
-//! Victory already required AVX2 (the title's own code uses it), and the
+//! VIctory already required AVX2 (the title's own code uses it), and the
 //! hottest loops that needed it had grown their own intrinsics in place:
 //! `safecopy`'s put and merge, `torn`'s hash, `shadow`'s word runs. What
 //! was left were scalar loops over owned buffers (the byte scan behind

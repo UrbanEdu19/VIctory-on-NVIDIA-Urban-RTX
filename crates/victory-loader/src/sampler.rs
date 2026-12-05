@@ -648,7 +648,7 @@ impl Sampler {
         }
         let seconds = self.started.elapsed().as_secs_f64();
         let mut report = format!(
-            "Victory sampling profile (VICTORY_PROFILE=1): {:.1} s, asked {} Hz, {} rounds ({:.0} a second)\n\
+            "VIctory sampling profile (VICTORY_PROFILE=1): {:.1} s, asked {} Hz, {} rounds ({:.0} a second)\n\
              sampling cost: {:.1} us a round on the sampler's own thread ({:.1}% of one core); \
              threads held suspended {:.2} us a sample on average\n\
              stacks are innermost first, to {DEPTH} frames; a waiting thread is counted like a running one\n\n",

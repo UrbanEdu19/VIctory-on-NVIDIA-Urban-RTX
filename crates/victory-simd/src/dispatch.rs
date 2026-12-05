@@ -5,7 +5,7 @@
 //! kernel of this crate on its scalar reference. Asking for `avx2` on a
 //! processor without it is refused with a warning and runs the baseline:
 //! nothing executes an instruction the processor lacks. The baseline turns
-//! off only the kernels here; Victory itself still requires AVX2 (the
+//! off only the kernels here; VIctory itself still requires AVX2 (the
 //! existing assembly and intrinsics in `victory-gpu` are not switched).
 //!
 //! Each consumer has a switch of its own, on unless `0`, as the

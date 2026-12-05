@@ -33,7 +33,7 @@
 //! export address can be wrapped; a second one is reported and left alone.
 //!
 //! Written by C-GDev (fork PR 613, 75fe122c; the idea from XCL PR #1053,
-//! code written anew for Victory's loader), as carried in
+//! code written anew for VIctory's loader), as carried in
 //! CuteBooty/victory-8gb; moved under `modules` for this tree.
 
 use std::collections::HashMap;

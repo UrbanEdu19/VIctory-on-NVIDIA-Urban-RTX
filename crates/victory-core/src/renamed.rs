@@ -29,7 +29,7 @@ pub fn new_names(text: &str) -> String {
 
 /// The old names of this start, given their new ones:
 /// - every `VICTORY_X` in the environment is also `VICTORY_X`, unless that is set;
-/// - `%LOCALAPPDATA%\victory` becomes `%LOCALAPPDATA%\victory` (moved whole, never copied, and
+/// - `%LOCALAPPDATA%\victory` becomes `%LOCALAPPDATA%\darner` (moved whole, never copied, and
 ///   the old name is left as a link to it so an older exe still finds its files); when the
 ///   folder cannot be moved, the new name is made a link to the old folder instead;
 /// - `victory-settings.txt` is copied to `victory-settings.txt` with its names changed (the

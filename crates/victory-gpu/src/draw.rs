@@ -166,6 +166,20 @@ pub(crate) struct VertexView {
     stride: u32,
 }
 
+/// The native output's size from `VICTORY_NATIVE_OUTPUT` (`<width>x<height>`,
+/// set by the runner with `VICTORY_NATIVE_1440P`), 2560x1440 when it is not
+/// set or not a size.
+#[cfg(any(windows, test))]
+fn native_output_size(value: Option<&str>) -> (f32, f32) {
+    value
+        .and_then(|v| {
+            let (w, h) = v.trim().split_once(['x', 'X'])?;
+            let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+            (w > 0 && h > 0).then_some((w as f32, h as f32))
+        })
+        .unwrap_or((2560.0, 1440.0))
+}
+
 #[cfg(any(windows, test))]
 fn rectangle_vertex_bounds(v: VertexView, count: u32, first: u32) -> Option<(u64, u64, u32)> {
     let stride = u64::from(v.stride);
@@ -258,6 +272,45 @@ impl SameEntryCache {
         }
         let idx = Self::slot_index(&key);
         self.slots[idx] = (epoch, key, depth);
+    }
+}
+
+/// Whether the reflections' miss program for opaque surfaces is left out, `keep` being what
+/// `VICTORY_RAYMISS_KEEP` asked (`None`: unset) and `estimated` whether the reflection stand-in
+/// follows the program with `VICTORY_RAYMISS_ESTIMATED=1` (`VICTORY_AMBIENT_SPECULAR` set,
+/// `crate::ambient::specular_on`, and `crate::ambient::on(Role::Miss)`; asked only when `keep` is
+/// unset and the title's rays find nothing).
+///
+/// Left out with ray tracing off, what its rays did not resolve holds earlier frames' bytes, and
+/// the reflections feed them back frame after frame (the half-size reflection image is resolved
+/// from the frame before): colour noise over a convex mirror and glowing blue patches on a cell
+/// floor (a fork's frame capture, 2026-11-29, RTX 4070 Ti SUPER, Series S). It is left out for the
+/// sky's light it gives each ray, a white grain on floors at a grazing angle (2026-11-27, the
+/// house's parquet); with the stand-in that light is replaced by the estimate along the reflected
+/// direction, and the fork's run with it kept had clean floors, mirror and glass. Port of
+/// BaRian29's fork commit 5c212d21b (fork PR #3580), where it was on whenever the stand-in was.
+fn miss_left_out(keep: Option<bool>, estimated: impl FnOnce() -> bool) -> bool {
+    match keep {
+        Some(keep) => !keep,
+        None => !crate::pipeline::rays_found() && !estimated(),
+    }
+}
+
+#[cfg(test)]
+mod miss_tests {
+    use super::miss_left_out;
+
+    #[test]
+    fn an_explicit_keep_decides_and_the_estimate_is_not_asked() {
+        assert!(!miss_left_out(Some(true), || panic!("not asked")));
+        assert!(miss_left_out(Some(false), || panic!("not asked")));
+    }
+
+    #[test]
+    fn unset_the_estimate_runs_the_program_with_ray_tracing_off() {
+        // The tests run with no ray tracing: the title's rays find nothing.
+        assert!(miss_left_out(None, || false));
+        assert!(!miss_left_out(None, || true));
     }
 }
 
@@ -598,7 +651,9 @@ fn windows() -> bool {
 /// dispatch writes is not there for a later command without a wait, and
 /// dispatches the title runs side by side (its tile classes, up to 92 at a
 /// time) are not held up by waits of ours. Off: whether the title has ways
-/// to wait that do not pass through its lists' methods is not known.
+/// to wait that do not pass through its lists' methods is not known. An
+/// execution whose record lies in a range shaders were declared to write
+/// since the pass ([`HostList::batch_written`]) opens a new batch here too.
 ///
 /// `VICTORY_INDIRECT_BATCH=3`: as 2, but neither the title's waits nor its
 /// draws end the batch: an execution whose record lies in a range shaders
@@ -3483,6 +3538,8 @@ impl State {
                 return false;
             };
             self.dynamic.push((key.0, host.id(), index, 1));
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::RootTables, 1);
             if let Some((a, s)) = &shadow {
                 // SAFETY: a live buffer.
                 let base = unsafe { s.buffer.GetGPUVirtualAddress() };
@@ -3553,6 +3610,8 @@ impl State {
                 return false;
             };
             self.dynamic.push((key.0, host.id(), index, 1));
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::RootTables, 1);
             match &shadow {
                 Some((a, s)) => {
                     // SAFETY: a live buffer.
@@ -3690,6 +3749,10 @@ impl State {
         // submission, `crate::host::heap_order`.)
         let ordered = crate::host::heap_order::on().then(crate::host::heap_order::open);
         if host.buffer_frame.swap(frame, Ordering::Relaxed) == frame {
+            // (Its submission waits for the pass, `heap_order::take_into`.)
+            if ordered.is_some() {
+                list.skipped_heap_pass();
+            }
             return Some(gpu);
         }
         let started = std::time::Instant::now();
@@ -4439,8 +4502,7 @@ impl State {
         static IGNORE_PRESSURE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let unthrottle =
             *IGNORE_PRESSURE.get_or_init(|| std::env::var_os("VICTORY_IGNORE_PRESSURE").is_some_and(|v| v == "1"));
-        let pressured = crate::residency::pressured();
-        let effective_pressure = if unthrottle { false } else { pressured };
+        let pressured = if unthrottle { false } else { crate::residency::pressured() };
         let vram_budget = memory.map(|[budget, ..]| budget);
         // With `VICTORY_DUE_INDEX=1` and `VICTORY_TEXSPK_PASS_MS` set, skip the
         // queue prep and due snapshot when this frame's pass time ceiling is
@@ -4451,8 +4513,8 @@ impl State {
             && let Some(cap) = texspk_pass_ms()
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
-            let catching = catchup && (room || catchup_full) && !effective_pressure;
-            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, effective_pressure, catching);
+            let catching = catchup && (room || catchup_full) && !pressured;
+            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, pressured, catching);
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();
@@ -4631,7 +4693,7 @@ impl State {
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
         // drains; `VICTORY_TEXTURE_CATCHUP=0` keeps the plain budget.
-        let catchup_active = catchup && on_time >= 1024 && (room || catchup_full) && !effective_pressure;
+        let catchup_active = catchup && on_time >= 1024 && (room || catchup_full) && !pressured;
         let (per_frame, span) = if catchup_active { (per_frame * 3, span * 3) } else { (per_frame, span) };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
@@ -4649,7 +4711,7 @@ impl State {
         } else {
             crate::residency::prefetch_limit(
                 bytes_at_most,
-                if unthrottle { false } else { crate::residency::texture_pressured() },
+                crate::residency::texture_pressured(),
                 crate::residency::critical_commit(),
                 crate::residency::limited_host_ram(),
                 crate::texture::live_staging_bytes(),
@@ -4666,7 +4728,7 @@ impl State {
                 }
                 // (Past the line only with `VICTORY_TEXTURE_CATCHUP_FULL=1`: the
                 // catch-up's cap then, not the plain one.)
-                let cap = texspk_cap_ms(cap, vram_budget, room || catchup_active, effective_pressure, catchup_active);
+                let cap = texspk_cap_ms(cap, vram_budget, room || catchup_active, pressured, catchup_active);
                 pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
             _ => span,
@@ -5471,6 +5533,7 @@ impl State {
             return;
         }
         if self.sky_miss_left_out(p) {
+            self.clear_miss_image(list, p);
             return;
         }
         if !self.bind(list, p, true) {
@@ -5559,19 +5622,93 @@ impl State {
     /// With ray tracing on (software or hardware), a ray that reaches it missed for real: it
     /// runs, so windows and glass that face the sky show the sky, not black (RTX 2080 Ti,
     /// 2026-12-02). `VICTORY_RAYMISS_KEEP=1` runs it always, `0` never.
+    ///
+    /// `VICTORY_RAYMISS_ESTIMATED=1` (off by default) runs it with ray tracing off too, while the
+    /// reflection stand-in follows it ([`miss_left_out`]). So does `VICTORY_AMBIENT_SPECULAR_FILL=1`
+    /// (off by default): the tiles it alone writes are then written in every frame
+    /// (`crate::ambient::fill_asked`).
     fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
         static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
         p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
             && self.miss_layer(p) == crate::ambient::MISS_OPAQUE
-            && !ASKED
-                .get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0"))
-                .unwrap_or_else(crate::pipeline::rays_found)
+            && miss_left_out(*ASKED.get_or_init(|| std::env::var_os("VICTORY_RAYMISS_KEEP").map(|v| v != "0")), || {
+                (crate::asked_for!("VICTORY_RAYMISS_ESTIMATED") && crate::ambient::specular_on()
+                    || crate::ambient::fill_asked())
+                    && crate::ambient::on(crate::ambient::Role::Miss)
+            })
+    }
+
+    /// `VICTORY_RAYMISS_CLEAR=1` (off by default): in place of a left-out dispatch of the
+    /// reflections' miss program ([`Self::sky_miss_left_out`]), its image (`crate::ambient::MISS_LIGHT`,
+    /// else the first 2D R11G11B10 image among its tables' views) is cleared to zero.
+    ///
+    /// Why: without the ray-tracing structures the miss program is what writes the texels of the
+    /// rays the screen-space passes resolve nothing for (the resolve after it writes only where it
+    /// finds something). Left out, those texels keep what the memory held: earlier frames' bytes,
+    /// or another target's where render targets share memory (`VICTORY_ALIAS_TARGETS`), and the
+    /// half-size image is resolved from the frame before, so they are fed back frame after frame.
+    /// Seen as coloured blocks, glitter and white frost on glass while that layer's program was
+    /// left out too (fork reports, 2026-11-29). Cleared, they hold no reflected light instead.
+    /// Port of a fork commit by Leonard Wernke (accfd9fe0); diego's fork commit ab37f19a7 is the
+    /// same fix with a pass of its own, on by default there.
+    fn clear_miss_image(&mut self, list: &HostList, p: &HostPipeline) {
+        if !crate::asked_for!("VICTORY_RAYMISS_CLEAR") {
+            return;
+        }
+        let (slot, offset) = crate::ambient::MISS_LIGHT;
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return;
+        };
+        // The unordered view at a table place, as the title placed it.
+        let unordered_at = |(slot, offset): (u8, u32)| {
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                return None;
+            };
+            let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+            match crate::descriptor::host::placed_texture(&view).unwrap_or(view) {
+                View::Unordered(resource, _, desc) => Some((resource, desc)),
+                _ => None,
+            }
+        };
+        let usual = t
+            .used
+            .iter()
+            .any(|u| u.kind == ResourceType::Uav && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))
+            .then(|| unordered_at((slot, offset)))
+            .flatten();
+        // Variants of the program bind the rays' image elsewhere in their
+        // tables (as `ambient` finds): the first 2D R11G11B10 image there.
+        let found = usual.or_else(|| {
+            const R11G11B10_FLOAT: i32 = 26;
+            t.used
+                .iter()
+                .filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table)
+                .filter_map(|u| unordered_at((u.slot, u.table_offset_dwords)))
+                .find(|&(resource, _)| {
+                    crate::resource::host_resource(resource as This).is_some_and(|host| {
+                        // SAFETY: a live resource.
+                        let d = unsafe { host.GetDesc() };
+                        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format.0 == R11G11B10_FLOAT
+                    })
+                })
+        });
+        let Some((resource, desc)) = found else {
+            once!("reflections' miss program without a rays' image in its tables: not cleared (VICTORY_RAYMISS_CLEAR)");
+            return;
+        };
+        if crate::list::clear_uav_on_host(list, resource as This, desc, crate::list::ClearValues::Float([0.0; 4]), &[]) {
+            once!("reflections' miss program left out: its image cleared to zero instead (VICTORY_RAYMISS_CLEAR=1)");
+        } else {
+            once!("reflections' miss program left out: its image could not be cleared (not a texture in the unordered state); earlier frames' bytes stay there");
+        }
+        // The clear set its own descriptor heaps on the list: the next bind sets the title's again.
+        self.host_heaps_set = false;
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, ALPHA, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -5638,6 +5775,7 @@ impl State {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
+            Role::Alpha => ALPHA,
             Role::Miss => MISS_LIGHT,
         };
         // Variants of the miss program bind the rays' image and the depth at
@@ -5813,7 +5951,7 @@ impl State {
                 }
                 plain
             }),
-            Role::Radiance | Role::Air => image,
+            Role::Radiance | Role::Air | Role::Alpha => image,
         };
         // The rays' image alone, for a miss program whose tables hold no depth
         // of the picture (`crate::ambient::without_depth`).
@@ -5829,6 +5967,15 @@ impl State {
                     depth_size: [of.Width as u32, of.Height],
                 })
         };
+        // The light around in every texel of the rays' image, whatever depth the tables hold
+        // (`VICTORY_AMBIENT_SPECULAR_FILL=1`, `crate::ambient::fill_asked`).
+        if role == Role::Miss
+            && crate::ambient::fill_asked()
+            && image.as_ref().is_some_and(|(of, image)| without_depth(of, *image))
+        {
+            crate::ambient::note_miss(MissNote::Bound);
+            return true;
+        }
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
             // With the image and no depth: the light around, without a
@@ -5892,7 +6039,7 @@ impl State {
             }
             _ => (seen.Width, seen.Height) == (of.Width, of.Height),
         };
-        if of.Format.0 != format || !sizes || volume != (role == Role::Air) {
+        if of.Format.0 != format || !sizes || volume != matches!(role, Role::Air | Role::Alpha) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
             // The image is the rays', the depth found is not the picture's.
             if without_depth(&of, image) {
@@ -6436,6 +6583,24 @@ impl State {
         compute: bool,
     ) -> Few<(u8, u32), 16> {
         #[cfg(feature = "diagnostics")]
+        {
+            let started = std::time::Instant::now();
+            let made = self.tables_inner(list, plan, compute);
+            crate::copystat::add(crate::copystat::C::TablesCalls, 1);
+            crate::copystat::add(crate::copystat::C::TablesNs, started.elapsed().as_nanos() as u64);
+            made
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        self.tables_inner(list, plan, compute)
+    }
+
+    fn tables_inner(
+        &mut self,
+        list: &HostList,
+        plan: &TablePlan,
+        compute: bool,
+    ) -> Few<(u8, u32), 16> {
+        #[cfg(feature = "diagnostics")]
         let mut mark = crate::copystat::stage_mark();
         let mut fresh = [0u64; 4];
         let selected_slot = |mask: &[u64; 4], slot: u8| mask[usize::from(slot / 64)] & (1u64 << (slot % 64)) != 0;
@@ -6514,6 +6679,8 @@ impl State {
                 continue;
             }
             // The table and what its entries hold (record words).
+            #[cfg(feature = "diagnostics")]
+            let hash_started = std::time::Instant::now();
             let key = {
                 let mut h = RecordHash::default();
                 for k in 0..n {
@@ -6523,6 +6690,11 @@ impl State {
                 }
                 (table, n, h.0)
             };
+            #[cfg(feature = "diagnostics")]
+            {
+                crate::copystat::add(crate::copystat::C::HashNs, hash_started.elapsed().as_nanos() as u64);
+                crate::copystat::add(crate::copystat::C::HashRecords, u64::from(n));
+            }
             // Who reads of it, and as what, as far as [`readable`] goes by it.
             let reader = ReadyReader {
                 plan: std::ptr::from_ref(plan) as usize,
@@ -6545,6 +6717,8 @@ impl State {
             #[cfg(feature = "diagnostics")]
             crate::copystat::stage("tables.key", &mut mark);
             if let Some(known) = self.fresh_tables.get_mut(&key) {
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TableHits, 1);
                 let first = known.first;
                 // This reader had it brought up to date, and nothing in the
                 // list changed since: nothing to do again.
@@ -6589,6 +6763,8 @@ impl State {
                 made.push((slot, first * 32));
                 continue;
             }
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TableMisses, 1);
             let fast_lv = crate::descriptor::host::fast_list_views();
             let use_slab = fast_lv && !shared_tables();
             let mut from_slab = false;
@@ -6710,6 +6886,11 @@ impl State {
                 crate::host::settle();
             }
             let list_epoch = list.epoch();
+            #[cfg(feature = "diagnostics")]
+            let fill_started = {
+                crate::copystat::fill_begin();
+                std::time::Instant::now()
+            };
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -6732,15 +6913,19 @@ impl State {
                 // and nothing more if nothing changed in the list since.
                 if list_views
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
-                    && let Some((mut listed, buf_copy)) = host.make_listed_batched(
-                        recording,
-                        list_epoch,
-                        TESTED_DEPTH.get().0,
-                        words,
-                        index,
-                        &mut copy_batch,
-                    )
+                    && let Some((mut listed, buf_copy)) = crate::copystat::listed(|| {
+                        host.make_listed_batched(
+                            recording,
+                            list_epoch,
+                            TESTED_DEPTH.get().0,
+                            words,
+                            index,
+                            &mut copy_batch,
+                        )
+                    })
                 {
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::ListedHits, 1);
                     let kind = group
                         .entry(k)
                         .map(|u| u.kind)
@@ -6813,6 +6998,8 @@ impl State {
                                 None => crate::port_cbv::copied(true),
                             }
                         }
+                        #[cfg(feature = "diagnostics")]
+                        crate::copystat::add(crate::copystat::C::CreateViews, 1);
                         if let Some((buffer, gpu)) = list.place_constant(address as usize, size as usize) {
                             host.constant_at(index, &buffer, gpu, size);
                             continue;
@@ -6825,6 +7012,8 @@ impl State {
                         host.constant_at(index, &buffer, gpu, size);
                     }
                     Some(view) => {
+                        #[cfg(feature = "diagnostics")]
+                        crate::copystat::add(crate::copystat::C::CreateViews, 1);
                         let made = host.make_at(index, &view);
                         let kind = used.map(|u| u.kind).or_else(|| {
                             selected.binary_search(&k).ok().and_then(|_| view_kind(&view))
@@ -6861,6 +7050,13 @@ impl State {
                 }
             }
             copy_batch.flush();
+            #[cfg(feature = "diagnostics")]
+            {
+                let fill_ns = fill_started.elapsed().as_nanos() as u64;
+                crate::copystat::add(crate::copystat::C::FillNs, fill_ns);
+                crate::copystat::fill_end(fill_ns);
+                crate::copystat::add(crate::copystat::C::FillSlots, u64::from(n));
+            }
             if shared_tables() && !constants {
                 SharedTables::add(heap_key, host.id(), first, n);
                 self.shared.push((heap_key.0, host.id(), first));
@@ -7053,9 +7249,10 @@ impl State {
     /// it patches the image for it): the frontend's last triangle is drawn
     /// in output pixels, but some screens project it against the legacy
     /// 3840x2160 canvas; for that draw the viewport is the canvas, so that
-    /// the projection lands on the 2560x1440 target. The scissor and target
-    /// stay 1440p. From DexNom's fork (`State::native_frontend_viewport`,
-    /// GPL-3.0-or-later).
+    /// the projection lands on the output-sized target (2560x1440, or the
+    /// output the runner names in `VICTORY_NATIVE_OUTPUT`, 3440x1440 on a
+    /// 21:9 monitor). The scissor and target stay the output's. From
+    /// DexNom's fork (`State::native_frontend_viewport`, GPL-3.0-or-later).
     fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*ENABLED.get_or_init(|| std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1"))
@@ -7066,7 +7263,10 @@ impl State {
         let [viewport] = self.viewports.as_slice() else {
             return None;
         };
-        if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, 2560.0, 1440.0) {
+        static OUTPUT: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+        let &(width, height) =
+            OUTPUT.get_or_init(|| native_output_size(std::env::var("VICTORY_NATIVE_OUTPUT").ok().as_deref()));
+        if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, width, height) {
             return None;
         }
         let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
@@ -7386,7 +7586,12 @@ impl State {
         if kind != DISPATCH {
             self.synced();
         }
-        if batches() == 3 && self.batch.is_some() && list.batch_written(arguments, len) {
+        // (Also with 2: a record a shader since the pass is declared to write is clamped after
+        // that shader. The title's meshlet culling runs three indirect dispatches with no wait
+        // between them, the last reading arguments the first two write; clamped in their batch,
+        // it read stale ones, and an Arc A770 lost its device there, about 110 s in, in both
+        // fast runs, but not with each dispatch clamped on its own (VIctory-NVIDIA's docs/arc-a770.md).)
+        if batches() >= 2 && self.batch.is_some() && list.batch_written(arguments, len) {
             self.batch = None;
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::BatchArgsWritten, 1);
@@ -7406,7 +7611,7 @@ impl State {
         self.host_roots[1] = 0;
         let at = table.place(id, offset, kind)?;
         self.batch = Some(Batch { table, scratch: scratch.clone(), wrote: false, anywhere: false });
-        if batches() == 3 {
+        if batches() >= 2 {
             list.batch_opened();
         }
         Some((scratch, at, SLOT, true))
@@ -7467,6 +7672,7 @@ impl State {
         };
         if kind == DISPATCH && self.sky_miss_left_out(p) {
             once!("reflections' miss program left out for opaque surfaces: ray tracing off or VICTORY_RAYMISS_KEEP=0 (=1 runs it)");
+            self.clear_miss_image(list, p);
             return false;
         }
         // Indirect rectangles (the title's tiled lighting, 256
@@ -9233,6 +9439,19 @@ mod tests {
             ..view
         };
         assert_eq!(rectangle_vertex_bounds(wide, 3, 0), None);
+    }
+
+    /// The frontend's legacy-canvas viewport is looked for at the native
+    /// output's size: 2560x1440 unless the runner names another.
+    #[test]
+    fn the_frontend_viewport_follows_the_native_output() {
+        use super::native_output_size;
+        assert_eq!(native_output_size(None), (2560.0, 1440.0));
+        assert_eq!(native_output_size(Some("3440x1440")), (3440.0, 1440.0));
+        assert_eq!(native_output_size(Some(" 5120X1440 ")), (5120.0, 1440.0));
+        for bad in ["", "3440", "x1440", "0x1440", "3440x-1", "wide"] {
+            assert_eq!(native_output_size(Some(bad)), (2560.0, 1440.0), "{bad:?}");
+        }
     }
 
     #[cfg(windows)]

@@ -57,7 +57,17 @@ pub use victory_gpu::dxr;
 /// DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
+#[cfg(windows)]
+pub use victory_gpu::pipeline::running_calls_at_crash;
+/// The PC's card, memory and monitor, and the F1 settings picked from them (`victory rig`).
+#[cfg(windows)]
+pub use victory_gpu::rig;
+/// The F1 menu's rows, presets and settings file, for a launcher.
+#[cfg(windows)]
+pub use victory_gpu::settings;
 pub use victory_gpu::save_share;
+/// The logs for a report in one zip (`victory zip-logs`).
+pub use victory_gpu::log_zip;
 /// Lines the start adds to the notice at the top of the picture.
 #[cfg(windows)]
 pub use victory_gpu::start_notice;

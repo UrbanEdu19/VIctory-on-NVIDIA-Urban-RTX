@@ -406,7 +406,7 @@ const QUADS: i32 = 32;
 /// PR #493). `VICTORY_ROOT_SRV_DIRECT=1` goes back to root descriptors.
 pub(crate) fn bounded_root_srvs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ROOT_SRV_DIRECT").is_none())
+    *ON.get_or_init(|| !crate::switch::on("VICTORY_ROOT_SRV_DIRECT"))
 }
 
 /// One root view in the title and its parameter in the host root signature.
@@ -3094,7 +3094,7 @@ mod tests {
         );
         eprintln!(
             "bench 500 HostPipeline root signatures (25 unique layouts, {ROUNDS} rounds):\n  \
-             VICTORY_ROOT_CACHE=0 (victory warm drop-each): median {med_off_drop:.3} ms\n  \
+             VICTORY_ROOT_CACHE=0 (darner warm drop-each): median {med_off_drop:.3} ms\n  \
              VICTORY_ROOT_CACHE=0 (live keep-alive):        median {med_off_keep:.3} ms\n  \
              VICTORY_ROOT_CACHE=1 (cold 25 misses+475 hits): median {med_cold:.3} ms ({:.2}x vs drop-each, {:.2}x vs keep-alive)\n  \
              VICTORY_ROOT_CACHE=1 (warm 500 hits):           median {med_warm:.3} ms ({:.1}x vs drop-each, {:.1}x vs keep-alive)",
@@ -3156,10 +3156,13 @@ mod tests {
         root_signature(&host.device, &[], &clamped, true)
             .expect("clamped static samplers serialize");
 
-        // Confirm D3D12 itself rejects the unclamped -24.0 value.
-        let mut unclamped = clamped[0];
-        unclamped.MipLODBias = raw_samplers[0].mip_lod_bias;
-        assert!(root_signature(&host.device, &[], &[unclamped], true).is_err());
+        // Confirm D3D12 itself rejects the unclamped -24.0 value. vkd3d-proton
+        // does not check the range, so under Wine there is nothing to see.
+        if !crate::resource::on_wine() {
+            let mut unclamped = clamped[0];
+            unclamped.MipLODBias = raw_samplers[0].mip_lod_bias;
+            assert!(root_signature(&host.device, &[], &[unclamped], true).is_err());
+        }
     }
 
     #[repr(C, align(8))]
