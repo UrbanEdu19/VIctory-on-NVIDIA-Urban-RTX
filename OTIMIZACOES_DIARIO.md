@@ -909,3 +909,17 @@ ext_pressure() e pressured() para medirem a RAM fisica e o commit do sistema ope
 - **Atualizacao do `PLAY_NVIDIA.cmd` (`v28.1`):**
   - Ativados nos 3 modos: `VICTORY_REFLEX='on'`, `VICTORY_MIP_BIAS='auto'`, `VICTORY_POOL_SMALL='auto'`, `VICTORY_SEND_MOST_MB='256'`, `VICTORY_FAST_GUARD='1'`, `VICTORY_PLACED_REUSE='1'`, `VICTORY_PAGE_PACK='1'`, `VICTORY_LICM_CBUF='1'`, `VICTORY_NO_DOF='1'`, `VICTORY_NO_VIGNETTE='1'`, `VICTORY_NO_AIM_VIGNETTE='1'`, `VICTORY_NO_LENS_FLARE='1'`.
   - Atualizado `scripts/play-foxhound.ps1`: `VICTORY_POOL_SMALL = 'auto'`.
+
+---
+
+## v28.1.1 — Alivio de CPU para Ryzen 7 5700X (8C/16T) e Movimentacao Sem Estrangulamento (`PLAY_NVIDIA.cmd`) (2026-12-05)
+
+- **Diagnostico (`victory-nvidia-20261205-164513.log`):**
+  - `POOL_SMALL=auto` e `SEND_MOST_MB=256` funcionaram perfeitamente na memoria: VRAM caiu de **8.603 -> 6.267 MB**, RAM compartilhada de **7.167 -> 4.544 MB**, commit de **27.8 -> 21.8 GB** e `sweeper` de **361.4 -> 1.9 ms**.
+  - Porem o log mostrou **gargalo na CPU** (`cardmeter 49.5 ms` com GPU **42% ociosa / `38.5 ms` esperando CPU**, `VICTORY_THIN 391 ms`, `ASYNC_SUBMIT 86.6 ms`, `preparing 79.8 ms`, e `threads of the title waited 35.0 ms at presents` — contra `6.2 ms` na `223809`), alem do `victory-settings.txt` ter fixado `series-x` + `1080to1440` mesmo ao escolher outros modos.
+  - Causas: (1) `VICTORY_PLACED_REUSE='1'` e `VICTORY_PAGE_PACK='1'` (experimentais no `darner`) elevaram `refreshes` (`16.7 -> 27.1 ms`) e `copies in card memory` (`8.1 -> 20.0 ms`); (2) `VICTORY_HELPER_PRIORITY='2'` (`HIGHEST`) + `THIN=8 / UNDER=6 / LAND=4` + `FAST_CORES=3` saturaram os 16 threads do 5700X, atrasando a thread principal do jogo no present.
+- **Ajustes Aplicados (`PLAY_NVIDIA.cmd` + `victory-settings.txt`):**
+  - Desligados os experimentais de CPU: `VICTORY_PLACED_REUSE='0'`, `VICTORY_PAGE_PACK='0'`.
+  - Equilibrio de CPU para 8C/16T: `VICTORY_HELPER_PRIORITY='1'` (`ABOVE_NORMAL`), `VICTORY_FAST_CORES='1'`, `VICTORY_THIN_THREADS='6'`, `VICTORY_UNDER_THREADS='4'`, `VICTORY_LAND_THREADS='3'` (deixando nucleos livres para o jogo e `ASYNC_SUBMIT`/`SUBMIT_SPLIT`).
+  - `VICTORY_SEND_MOST_MB='512'` (protege contra estouro de RAM sem fragmentar quadros pesados).
+  - Removidas chaves de console/resolucao/preset de `victory-settings.txt` para respeitar os Modos 1, 2 e 3 do `PLAY_NVIDIA.cmd`.
